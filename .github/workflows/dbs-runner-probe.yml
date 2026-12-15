@@ -1,0 +1,71 @@
+name: DBS dual-architecture smoke probe
+on:
+  push:
+    branches: [codex/dbs-github-runner-probe-11]
+    paths: [.github/workflows/dbs-runner-probe.yml]
+permissions: {}
+env:
+  DBS_SOURCE_REPO: https://gitcode.com/laiyongqiang-hw/agent-memory.git
+  DBS_SOURCE_BRANCH: dbs-delivery-v0.2.2
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.revision.outputs.commit }}
+    steps:
+      - name: Resolve the current GitCode branch head
+        id: revision
+        run: |
+          revision=$(git ls-remote --exit-code --heads "$DBS_SOURCE_REPO" "refs/heads/$DBS_SOURCE_BRANCH" | cut -f1)
+          [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
+          echo "commit=$revision" >> "$GITHUB_OUTPUT"
+          echo "GitCode source revision: $revision"
+  smoke:
+    needs: source
+    name: Build and smoke (linux/${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      DBS_SOURCE_COMMIT: ${{ needs.source.outputs.commit }}
+      DBS_AGENT_IMAGE: dbs-agent-memory:github-probe
+      COMPOSE_PROJECT_NAME: dbs-github-probe
+      PLATFORM: linux/${{ matrix.arch }}
+    steps:
+      - name: Fetch the pinned GitCode revision
+        run: |
+          git init -q .
+          git fetch --no-tags --depth=1 "$DBS_SOURCE_REPO" "$DBS_SOURCE_COMMIT"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$DBS_SOURCE_COMMIT"
+      - name: Build the image locally
+        run: |
+          docker version
+          docker buildx version
+          docker compose version
+          test "$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')" = "$PLATFORM"
+          docker buildx build --platform "$PLATFORM" --load --progress plain \
+            --file deploy/dbs/Dockerfile --build-context dbs_inputs=deploy/dbs/image \
+            --label "org.opencontainers.image.source=$DBS_SOURCE_REPO" \
+            --label "org.opencontainers.image.revision=$DBS_SOURCE_COMMIT" \
+            --tag "$DBS_AGENT_IMAGE" .
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$DBS_AGENT_IMAGE")" = "$PLATFORM"
+      - name: Run the DBS end-to-end smoke suite
+        run: |
+          bash deploy/dbs/deploy.sh init-env
+          bash deploy/dbs/deploy.sh embedding-up
+          bash deploy/dbs/deploy.sh up
+          bash deploy/dbs/deploy.sh smoke
+      - name: Clean up the smoke stack
+        if: always()
+        run: |
+          if [[ -f deploy/dbs/.env ]]; then
+            docker compose --env-file deploy/dbs/.env -f deploy/dbs/compose.yaml --profile embedding down --volumes
+          fi
