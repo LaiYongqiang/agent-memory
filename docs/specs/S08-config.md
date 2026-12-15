@@ -5,7 +5,7 @@
 | 项 | 值 |
 |---|---|
 | 关联模块 | `jiuwen_memory/config/` |
-| 最近一次修订日期 | 2026-12-18 |
+| 最近一次修订日期 | 2026-12-21 |
 | 关联特性文档 | `docs/features/config/F01-config-source.md`；Storage 实例动态配置见 `docs/features/config/F02-routing-storage.md`；Schema 抽取与更新装配见 `docs/features/construction/F08-entity-schema-extension.md`；Schema TemporalEntity 检索见 `docs/features/retrieval/F08-schema-temporal-entity.md`；SDK 运行日志接管见 `docs/features/api/F09-sdk-runtime-logging.md`；[个人记忆 Portal 设计](../features/entry/F01-personal-memory-portal.md)；写入真异步与批量编排见 `docs/features/control/F10-async-write-orchestration.md`、[F04 安全能力与设计决策](../features/common/F04-security-interfaces-and-encryption.md) |
 
 ## Portal 视频与 Embedding 模型配置
@@ -464,6 +464,9 @@ ConfigSource
   `clustered` 和 `llm`。内置实现的 `params.llm` 引用具名 LLM，缺省为 `default`。
 - 文档画像通过 `globals.memory_consolidation.llm` 选择具名 LLM 或内联组件，缺省引用 `llm.default`。
 - 对某实现无意义的 key（如 hashing 的 `api_key`）消费方必须忽略，不得当作错误。
+- **Core 模型的证书校验**　`llm.<实例>.params.skip_tls_verify` 仅接受布尔值，默认 `false`，不继承全局同名配置。仅限受控测试设置为 `true`，须显式提供 HTTPS 地址并留空 `llm_ssl_ca_cert`。开启后跳过证书链和主机名校验，变更网关必须重新装配。仅设置 `llm_ssl_verify: false` 仍校验系统信任链。
+- **Core 模型**　`llm.<实例>.target` 选择 `agent_core`，`params.client_provider` 当前支持 `Anthropic`（默认）。复用 `llm_model`、`llm_api_key`、`llm_base_url`、`llm_timeout`、`llm_max_retries`、`llm_ssl_verify` 和 `llm_ssl_ca_cert`。模型、密钥、地址按原有具名命名空间逐次绑定。`llm_max_tokens` 默认为 4096，调用可用正整数 `max_tokens` 覆盖。详见 [F14](../features/common/F14-agent-core-llm.md)。
+
 - **消费约定**：OpenAI 兼容 Embedder/LLM、API Reranker 须在每次业务调用路径解析 `model`/`api_key`/`base_url`；连接型 Store 须在取客户端路径解析连接类 key；凭证或连接串变化时重建客户端。
 - PolicyManager 键（`scope.require_space`、lifecycle 目标等）**不是** ConfigSource key。
 
