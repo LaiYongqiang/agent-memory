@@ -37,6 +37,7 @@
 | `F03` | [F03-scope-space-isolation](common/F03-scope-space-isolation.md) | Scope Space 隔离与目标定位设计 |
 | `F04` | [F04-security-interfaces-and-encryption](common/F04-security-interfaces-and-encryption.md) | 安全能力与设计决策 |
 | `F05` | [F05-model-service-ssl](common/F05-model-service-ssl.md) | 模型服务 SSL 与本地模型加载 |
+| `F13` | [可配置的 HTTPS JSON 向量化](common/F13-http-json-embedding.md) | 可配置的请求字段、响应路径与向量校验（issue #485） |
 | `F06` | [F06-distributed-lock](common/F06-distributed-lock.md) | 分布式锁接口与 Redis 实现 |
 | `F07` | [F07-temporal-t-message](common/F07-temporal-t-message.md) | Temporal 新增 t_message —— 消息时间与事件时间分离 |
 | `F08` | [F08-memory-tree](common/F08-memory-tree.md) | MemoryUnit 树结构 |
@@ -147,4 +148,4 @@
 
 ---
 
-共 90 篇。`docs/features/common/F04` 是安全能力唯一维护页（见 [docs/AGENTS.md](../AGENTS.md#安全文档例外单一维护)）。
+共 92 篇。`docs/features/common/F04` 是安全能力唯一维护页（见 [docs/AGENTS.md](../AGENTS.md#安全文档例外单一维护)）。
