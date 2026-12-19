@@ -2470,7 +2470,7 @@ class CompositeDomainStore(DomainStore):
             candidates = []
             for candidate in batch.candidates:
                 unit = units.get(candidate.unit_id)
-                if unit is None:
+                if unit is None or (candidate.scope is not None and unit.scope != candidate.scope):
                     errors.append(
                         ChannelError(
                             channel=batch.channel,

@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from jiuwen_memory.common.errors import (
@@ -26,6 +27,7 @@ from jiuwen_memory.common.errors import (
 )
 from jiuwen_memory.common.log import get_logger
 from jiuwen_memory.common.type_def import Scope
+from jiuwen_memory.common.type_def.scope import ScopedUnitKey, scoped_unit_key
 from jiuwen_memory.storage.base import BaseStore, StoreType
 from jiuwen_memory.storage.capability import StoreCapability, require_capability
 from jiuwen_memory.storage.security import CompositeStoreSecurity
@@ -237,8 +239,13 @@ class ShardRoutedVectorStore(VectorStore):
                 store.insert_for_relocation(scope, [record])
             except ConflictError:
                 existing = store.get_for_relocation(scope, [record.id])
-                if existing and existing[0] == record:
-                    continue
+                if existing:
+                    stored = existing[0]
+                    same_vector_record = (stored.id, stored.vector) == (record.id, record.vector)
+                    if same_vector_record and json.dumps(
+                        stored.metadata, sort_keys=True,
+                    ) == json.dumps(record.metadata, sort_keys=True):
+                        continue
                 raise
 
     def relocate_unit(
@@ -448,7 +455,7 @@ class ShardRoutedVectorStore(VectorStore):
             results,
             query.top_k,
             higher_is_better=self.score_higher_is_better(),
-            key=lambda item: item.id,
+            key=_hit_key,
             score=lambda item: item.score,
         )
 
@@ -481,7 +488,7 @@ class ShardRoutedVectorStore(VectorStore):
                     raw,
                     query.top_k,
                     higher_is_better=higher_is_better,
-                    key=lambda item: item.id,
+                    key=_hit_key,
                     score=lambda item: item.score,
                 )
                 for raw, query in zip(raw_batches, queries)
@@ -512,7 +519,7 @@ class ShardRoutedVectorStore(VectorStore):
                 hits,
                 query.top_k,
                 higher_is_better=higher_is_better,
-                key=lambda item: item.id,
+                key=_hit_key,
                 score=lambda item: item.score,
             )
             for hits, query in zip(merged_raw, queries)
@@ -541,9 +548,13 @@ class ShardRoutedVectorStore(VectorStore):
             hits,
             query.top_k,
             higher_is_better=self.score_higher_is_better(),
-            key=lambda item: item.id,
+            key=_hit_key,
             score=lambda item: item.score,
         )
+
+
+def _hit_key(hit: ScoredID | ScoredHit) -> ScopedUnitKey | str:
+    return scoped_unit_key(hit.scope, hit.id) if hit.scope is not None else hit.id
 
 
 def _narrowed_query(query: VectorQuery, shards: tuple[str, ...], *, mode: str) -> VectorQuery:
@@ -565,6 +576,7 @@ _EMBEDDING_KEYS = (
     "dim",
     "dimension",
     "metric",
+    "metric_type",
     "distance",
     "normalize",
     "normalized",
@@ -573,6 +585,8 @@ _EMBEDDING_KEYS = (
 
 def _embedding_signature(spec: dict, shard: str) -> tuple[tuple[str, str], ...]:
     params = _expand(spec.get("params") or {}, shard)
+    if spec.get("target") == "mariadb":
+        params["metric_type"] = str(params.get("metric_type", "COSINE")).upper()
     return tuple(sorted((key, str(params[key])) for key in _EMBEDDING_KEYS if key in params))
 
 

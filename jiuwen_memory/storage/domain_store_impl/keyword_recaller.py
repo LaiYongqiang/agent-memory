@@ -150,7 +150,7 @@ class KeywordRecaller(Recaller):
             hits = self._fulltext.search(scope, tq)
             records = self._fulltext.get(scope, [h.id for h in hits])
         else:
-            records = hits
+            records = None
         batch1 = aggregate_to_units(hits, records, RecallChannel.KEYWORD)
 
         # L2 实体关联扩展：从 batch 1 候选 metadata['entities'] 反查关联 unit。
@@ -158,7 +158,9 @@ class KeywordRecaller(Recaller):
         # 注定挤不进 top_k 高分区，反查 + 点读 + 过滤属无用功，直接跳过。
         batch2: list[ScoredUnit] = []
         if len(batch1) < top_k:
-            batch2 = self._expand_by_entities(scope, query, records, batch1)
+            batch2 = self._expand_by_entities(
+                scope, query, hits if records is None else records, batch1
+            )
 
         result = self._merge_maxp(batch1, batch2)[:top_k]
         logger.info(

@@ -5,7 +5,7 @@
 | 项 | 值 |
 |---|---|
 | 关联模块 | jiuwen_memory/retrieval/ |
-| 最近一次修订日期 | 2026-12-16 |
+| 最近一次修订日期 | 2026-12-20 |
 | 关联特性补充 | docs/features/api/F04-memory-metadata-separation.md |
 | 关联特性文档 | docs/features/F01-system-spec-design.md、docs/features/construction/F04-cc-memory-compat.md、docs/features/construction/F05-construction-spec-multimodal-design.md、docs/features/construction/F16-dialogue-message-roles.md、docs/features/retrieval/F02-retrieval-threshold-topk-design.md、docs/features/retrieval/F03-metadata-filtering.md、docs/features/retrieval/F04-score-max-fusion.md、docs/features/retrieval/F05-storage-retrieval-pipelines.md、docs/features/retrieval/F08-schema-temporal-entity.md、docs/features/retrieval/F09-query-rewrite.md、docs/features/retrieval/F11-recency-importance-secondary-rank.md、docs/features/retrieval/F14-experience-retrieval.md、docs/features/retrieval/F15-content-pack.md、docs/features/common/F01-memory-layer.md、docs/features/common/F08-memory-tree.md、docs/features/common/F10-llm-reranker.md、docs/features/storage/F06-composite-recaller-assembly.md、[F04 安全能力与设计决策](../features/common/F04-security-interfaces-and-encryption.md)，docs/features/common/F11-new-trace.md |
 
@@ -611,7 +611,7 @@ SDK Adapter 在目标 `org + space` 的授权范围内按经验类型检索。qu
 
 | 类型 | 关键字段 |
 |------|----------|
-| `ScoredUnit` | unit_id / score / channel / evidence: list[ChannelEvidence] |
+| `ScoredUnit` | unit_id / score / channel / evidence: list[ChannelEvidence] / scope: Scope 或 None（写入归属） |
 | `ChannelEvidence` | channel / rank / score / weight / contribution |
 | `RetrievedItem` | unit_id / score / content / user_metadata / system_metadata / parent_id / level: DisclosureLevel |
 | `TrajectoryStep` | stage / channel / candidate_count / cost_ms / detail |
@@ -681,7 +681,7 @@ NodeKey 为 `(org, space, user, agent, session, id)`。issues 不包含被排除
 
 | 类型 | 精确字段 |
 |---|---|
-| `ScoredUnit` | `unit_id` / `score` / `channel` / `evidence` |
+| `ScoredUnit` | `unit_id` / `score` / `channel` / `evidence` / `scope`（可选，物化时须与真源归属一致） |
 | `ChannelEvidence` | `channel` / `rank` / `score` / `weight` / `contribution` |
 | `RetrievedItem` | `unit_id` / `score` / `abstract` / `overview` / `content` / `user_metadata` / `system_metadata` / `level` / `parent_id` |
 | `TrajectoryStep` | `stage` / `channel` / `candidate_count` / `cost_ms` / `detail` |
