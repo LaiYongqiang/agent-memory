@@ -145,7 +145,8 @@
 | `F11` | [F11-elasticsearch-7x-compat](storage/F11-elasticsearch-7x-compat.md) | ES 7.10.x 存量集群兼容：api_style 双客户端路径与装配期版本校验 |
 | `F12` | [MySQL KV 主存储与 MariaDB 兼容](storage/F12-mysql-kv-backend.md) | MySQL KV 主存储、MariaDB 兼容、条件写和建表要求 |
 | `F13` | [F13-mariadb-vector-backend](storage/F13-mariadb-vector-backend.md) | MariaDB 原生向量精确检索：Scope 与元数据过滤、度量选择及分表配置 |
+| `F14` | [F14-mysql-fulltext-backend](storage/F14-mysql-fulltext-backend.md) | MySQL / MariaDB 全文检索：全文索引、候选排序和迁移 |
 
 ---
 
-共 91 篇。`docs/features/common/F04` 是安全能力唯一维护页（见 [docs/AGENTS.md](../AGENTS.md#安全文档例外单一维护)）。
+共 92 篇。`docs/features/common/F04` 是安全能力唯一维护页（见 [docs/AGENTS.md](../AGENTS.md#安全文档例外单一维护)）。

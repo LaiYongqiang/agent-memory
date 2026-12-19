@@ -837,6 +837,23 @@ value 列是 `MEDIUMBLOB`，单值上限 16,777,215 字节，实际写入还受�
 `auto_create_schema: false` 支持仅授予目标表读写权限的应用账号。约束目录不可见时通过表 DDL 校验。
 默认、L0、L1 和实体向量应分别指定表名，见[四端口配置](../../examples/mariadb-vector.yml)。
 
+**MySQL 与 MariaDB 全文配置**。在 `fulltext_store` 的具名实例上选择 `target: mysql` 或
+`target: mariadb`。MySQL 目标支持 8.4 系列的 Community 或 Enterprise，已实测 Community 8.4.13。
+DSN、TLS 和连接池参数沿用上述 KV 约定。按需配置 `default`（正文）、
+`layers_l0`、`layers_l1`。每个实例的 `params.table` 缺省为 `agent_memory_fulltext`，
+同时启用多层时必须显式分表。随附 DDL 创建正文表及带 `_l0`、`_l1` 后缀的层表。
+
+| 参数 | 缺省值 | 约束和用途 |
+|---|---|---|
+| `params.auto_create_schema` | `true` | 设为 `false` 时由管理员预建表。两种模式都在首次连接时校验既有表。 |
+| `params.min_token_size` | `3` | 1–16 的整数。写入和查询都将短词补齐至此长度。补齐后的长度须在服务端可索引的词长范围内。 |
+| `params.candidate_limit` | `1000` | 1–100000 的整数。限制每次检索按数据库相关度取回的候选行数，再按词重叠比例重排取 top-k。 |
+
+[独立全文示例](../../examples/mysql-mariadb-fulltext.yml)读取 `FULLTEXT_DSN`，默认使用 MySQL。
+MariaDB 设 `FULLTEXT_TARGET=mariadb` 并使用相应的 DSN。示例显式关闭自动建表，
+需先执行 [MySQL DDL](../../scripts/mysql_fulltext_schema.sql) 或 [MariaDB DDL](../../scripts/mariadb_fulltext_schema.sql)。
+更换分词配置时的重建要求见[全文索引设计](../features/storage/F14-mysql-fulltext-backend.md)。
+
 **连接预算**：`globals.storage_connection_budget`（正整数，可选）是部署级总连接上限。装配期从端口表出发、按对象身份去重并沿 `BaseStore.connection_dependencies()` 递归（分片表 / 归属存储多为包装层内联实例，端口表看不到），累加各实例 `connection_budget()` 自报的上限；分片表各持一个池，这是分片数放大连接数的直接来源。超过预算即拒绝启动，未配置时只汇总并记日志。不暴露上限的后端（ES / Milvus / Redis 客户端池）不参与累加，不能按 0 估算成"安全"。
 
 **自动搬迁（F09 D16）**：`kv_store.<name>.params.relocate_on_update`（布尔，默认 `false`）开启后，`update` 只写 `relocate_to` 标记，由运维 / 定时任务调用 `relocate_pending()` 执行。`relocate_stale_after`（秒，默认 900）是判定遗留 `moving` 的阈值；`relocate_min_age`（秒，默认 30）是 `relocate_pending()` 缺省的最小标记时长，须大于派生后端的可见延迟；`relocate_max_failures`（正整数，默认 5）是同一记忆连续搬迁失败后放弃标记的上限；`recover_stale=True` 只允许在维护窗口使用。装配期校验：开关打开时必须能经 `SHARD_PLACEMENT` 端口取到搬迁控制面，且所有 `shard_routed` 的向量 / 全文 / 实体 / 关联图端口都声明 `SHARD_RELOCATABLE`（向量 / 全文 / 实体读取完整枚举的内层还必须声明 `UNIT_RECORD_LOOKUP`），否则拒绝启动；未开启时这些校验和归属记录扩展都不出现。
