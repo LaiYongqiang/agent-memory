@@ -1,6 +1,6 @@
 # DBS 双架构镜像发布
 
-在个人 fork 的 Actions 中选择 **Release DBS image → Run workflow**，工作流分支选默认分支 `mem2.0`。入口调用 `dbs-mem2.0` 上的可复用工作流。两个原生 Runner 都使用该工作流对应的完整提交 SHA，源码、Dockerfile、MariaDB 表结构和冒烟脚本来自同一份检出。
+在个人 fork 的 Actions 中选择 **Release DBS image → Run workflow**，工作流分支选默认分支 `dbs-mem2.0`。两个原生 Runner 都使用该工作流对应的完整提交 SHA，源码、Dockerfile、MariaDB 表结构和冒烟脚本来自同一份检出。
 
 两个 Runner 分别构建 `linux/amd64` 和 `linux/arm64`，使用真实 MariaDB 和 BGE-M3 跑 DBS 端到端冒烟。通过的 OCI 镜像由发布作业分块推送到 Docker Hub，总标签为 `laiyongqiang/agent-memory-mariadb-all:<完整提交 SHA>`，两个单架构标签分别附加 `-amd64` 和 `-arm64`。作业会回读索引并核对两个已验证的镜像配置摘要，拉取命令与索引摘要在 Actions 的 Summary 中。
 
