@@ -1,14 +1,12 @@
-name: DBS build and release
+name: Release DBS image
 
 on:
-  workflow_call:
+  workflow_dispatch:
     inputs:
       publish:
+        description: Publish to Docker Hub after both smoke jobs pass
         type: boolean
-        required: true
-    secrets:
-      DOCKERHUB_TOKEN:
-        required: false
+        default: true
 
 permissions:
   contents: read
@@ -19,7 +17,7 @@ env:
 jobs:
   source:
     name: Resolve dbs-mem2.0
-    if: github.repository == 'LaiYongqiang/agent-memory' && github.ref == 'refs/heads/mem2.0'
+    if: github.repository == 'LaiYongqiang/agent-memory' && github.ref == 'refs/heads/dbs-mem2.0'
     runs-on: ubuntu-24.04
     outputs:
       sha: ${{ steps.resolve.outputs.sha }}
