@@ -25,7 +25,7 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-def gateway(monkeypatch):
+def gateway(monkeypatch, request):
     pytest.importorskip("openjiuwen")
     sdk = pytest.importorskip("anthropic")
     from openjiuwen.core.foundation.llm.model_clients.anthropic_model_client import (
@@ -68,9 +68,13 @@ def gateway(monkeypatch):
     monkeypatch.setattr(http.AsyncHTTPTransport, "handle_async_request", send)
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
     monkeypatch.delenv("ANTHROPIC_CUSTOM_HEADERS", raising=False)
+    headers = getattr(request, "param", {})
+    state.expected_headers = headers
+    monkeypatch.setenv("TEST_GATEWAY_HEADERS", json.dumps(headers))
     model = LlmProducer.build(
         "agent_core",
         {
+            **({"llm_headers_env": "TEST_GATEWAY_HEADERS"} if headers else {}),
             "client_provider": "Anthropic",
             "llm_model": "sample",
             "llm_api_key": "dummy",
@@ -122,9 +126,10 @@ def test_sdk_environment_cannot_override_instance_auth(gateway, monkeypatch, nam
         gateway.model.generate("hi")
     assert not gateway.requests
     assert "hidden" not in str(error.value)
-    monkeypatch.delenv("ANTHROPIC_CUSTOM_HEADERS")
+    monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", "X-Route: sample")
     gateway.model.health()
     (request,) = gateway.requests
+    assert request.headers["x-route"] == "sample"
     assert (request.headers.get_list("x-api-key"), request.headers.get_list("authorization")) in (
         (["dummy"], []),
         ([], ["Bearer dummy"]),
@@ -180,6 +185,9 @@ def test_invalid_url(gateway, url):
     assert not gateway.requests
 
 
+@pytest.mark.parametrize(
+    "gateway", [{}, {"x-tenant": "team", "session_token": "sample-session"}], indirect=True
+)
 def test_extract_and_merge(gateway):
     fact = "用户偏好每周五收到周报"
     merged = "用户希望周五上午通过邮件收到周报"
@@ -213,6 +221,9 @@ def test_extract_and_merge(gateway):
     assert result.updated_ids == [units[0].id]
     assert [unit.content for unit in index.updated] == [merged]
     assert len(gateway.requests) == 3
+    for sent in gateway.requests:
+        assert sent.headers.get("x-tenant") == gateway.expected_headers.get("x-tenant")
+        assert sent.headers.get("session_token") == gateway.expected_headers.get("session_token")
     text = json.loads(gateway.requests[-1].content)["messages"][-1]["content"][-1]["text"]
     assert fact in text and revised.content in text
 
@@ -269,6 +280,60 @@ def test_endpoint_rotation_stays_with_named_instance(gateway, suffix):
         assert len(gateway.requests) == 2
     finally:
         model.close()
+
+
+def test_gateway_headers_are_instance_scoped(gateway, monkeypatch, caplog):
+    # 与使用进程令牌的宿主共存。探活和业务请求都只能使用模型实例绑定的凭据。
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "host-only-token")
+    monkeypatch.setenv("TEST_TEAM_A", '{"X-Tenant":"team-a","session_token":"session-a-only"}')
+    monkeypatch.setenv("TEST_TEAM_B", '{"X-Tenant":"team-b"}')
+    ctx = Config.from_dict(
+        {
+            "globals": {
+                "llm_model": "sample",
+                "llm_api_key": "dummy",
+                "llm_base_url": "https://gateway.example/prefix",
+                "llm_headers_env": "TEST_TEAM_A",
+            },
+            "llm": {
+                "a": {"target": "agent_core", "params": {"llm_headers_env": "TEST_TEAM_A"}},
+                "b": {"target": "agent_core", "params": {"llm_headers_env": "TEST_TEAM_B"}},
+                "plain": {"target": "agent_core"},
+            },
+        }
+    ).context()
+    models = [LlmProducer.build_named(name, ctx) for name in ("a", "b", "plain")]
+    a, b, plain = models
+    try:
+        with caplog.at_level("DEBUG", logger="anthropic._base_client"):
+            a.health()
+            b.generate("hi")
+            plain.generate("hi")
+            a.chat([ChatMessage(content="hi")], custom_headers={"X-Tenant": "other"})
+            gateway.status = 401
+            with pytest.raises(LLMServiceError):
+                a.generate("hi")
+        sent = gateway.requests
+        assert [r.headers.get("x-tenant") for r in sent] == [
+            "team-a",
+            "team-b",
+            None,
+            "team-a",
+            "team-a",
+        ]
+        for req in sent:
+            expected = "session-a-only" if req.headers.get("x-tenant") == "team-a" else None
+            assert req.headers.get("session_token") == expected
+            assert (req.headers.get_list("x-api-key"), req.headers.get_list("authorization")) in (
+                (["dummy"], []),
+                ([], ["Bearer dummy"]),
+            )
+        assert "session-a-only" not in caplog.text
+        assert "host-only-token" not in caplog.text
+    finally:
+        for model in models:
+            model.close()
 
 
 def test_gateway_verification_is_scoped_and_reversible(gateway, monkeypatch):

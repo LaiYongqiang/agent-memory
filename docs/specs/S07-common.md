@@ -312,6 +312,9 @@ HTTP 返回 502。该限制不改变连接、限流、上游 5xx 的原重试分
 SDK 的 `ANTHROPIC_CUSTOM_HEADERS` 含有 `Authorization` 或 `X-Api-Key` 时拒绝调用。
 探活与业务请求走同一客户端创建路径。
 
+实例可通过 `params.llm_headers_env` 配置[附加头](../features/common/F15-llm-gateway-headers.md)。
+Core 负责过滤和合并。实例附加头禁止包含认证字段。调用参数不能覆盖业务头，换址须重新装配。
+
 模型请求和健康检查默认校验证书与主机名。实例为受控测试显式跳过校验时，
 必须指定 HTTPS 网关，发出告警，禁止与自定义 CA 同用。地址改变时须重新装配。
 

@@ -19,6 +19,7 @@ from jiuwen_memory.common._support import (
     OutboundCallPolicy,
 )
 from jiuwen_memory.common.errors import LLMServiceError, LLMTimeoutError, ValidationError
+from jiuwen_memory.common.llm.headers import reject_auth_headers
 from jiuwen_memory.config.binding import BoundEndpoint
 
 
@@ -69,8 +70,11 @@ class _MemoryMessagesClient(AnthropicModelClient):
     # 禁止继承 Core 的自动注册名，保持宿主中原有的 Anthropic 客户端。
     __client_name__ = None
 
-    def __init__(self, endpoint: BoundEndpoint, policy: OutboundCallPolicy, verify) -> None:
+    def __init__(
+        self, endpoint: BoundEndpoint, policy: OutboundCallPolicy, verify, headers: dict[str, str]
+    ) -> None:
         self.has_text = False
+        self._gateway_headers = None
         self._policy = policy
         self._verify = verify
         super().__init__(
@@ -79,11 +83,18 @@ class _MemoryMessagesClient(AnthropicModelClient):
                 client_provider="Anthropic",
                 api_base=_base_url(endpoint.base_url),
                 api_key=endpoint.api_key,
+                custom_headers=headers or None,
                 verify_ssl=verify is not False,
                 timeout=policy.timeout,
                 use_shared_llm_http_client=False,
             ),
         )
+
+    def _build_request_headers(self, base_headers, request_headers):
+        # Core 合并并过滤请求头。SDK DEBUG 会打印请求参数，故由请求专属客户端
+        # 的 default_headers 发送，避免把网关会话凭据放入 extra_headers。
+        self._gateway_headers = super()._build_request_headers(base_headers, request_headers)
+        return {}
 
     async def _parse_response(self, response, parser=None):
         # Core 合并文本后，空文本块与完全缺失文本块均为 ""。经验抽取区分这两种情况。
@@ -97,6 +108,7 @@ class _MemoryMessagesClient(AnthropicModelClient):
         config = self.model_client_config
         return anthropic.AsyncAnthropic(
             api_key=config.api_key,
+            default_headers=self._gateway_headers or None,
             base_url=self._normalize_base_url(config.api_base),
             timeout=timeout or self._policy.timeout,
             max_retries=self._policy.max_retries,
@@ -124,8 +136,16 @@ def _service_error(exc: Exception) -> Exception:
 
 
 class Messages:
-    def __init__(self, base_url: str | None, policy: OutboundCallPolicy, verify: bool | str):
+    def __init__(
+        self,
+        base_url: str | None,
+        policy: OutboundCallPolicy,
+        verify: bool | str,
+        *,
+        headers: dict[str, str],
+    ):
         _base_url(base_url)
+        self._headers = headers
         self._policy = policy
         self._verify = (
             ssl.create_default_context(cafile=verify) if isinstance(verify, str) else verify
@@ -134,14 +154,11 @@ class Messages:
     async def invoke(
         self, endpoint: BoundEndpoint, turns: list[dict[str, str]], max_tokens: int
     ) -> str:
-        # SDK 构造客户端时会读取进程环境，避免与实例密钥重复认证。
+        # 显式 api_key 会阻止 SDK 回退到 ANTHROPIC_AUTH_TOKEN，但进程级附加头仍会合并。
         lines = os.environ.get("ANTHROPIC_CUSTOM_HEADERS", "").split("\n")
-        for line in lines:
-            name, separator, _ = line.partition(":")
-            if separator and name.strip().lower() in {"authorization", "x-api-key"}:
-                raise ValidationError("Use llm_api_key for Anthropic authentication")
+        reject_auth_headers(line.partition(":")[0].strip() for line in lines if ":" in line)
         try:
-            client = _MemoryMessagesClient(endpoint, self._policy, self._verify)
+            client = _MemoryMessagesClient(endpoint, self._policy, self._verify, self._headers)
             reply = await client.invoke(messages=turns, max_tokens=max_tokens)
         except ValidationError:
             raise

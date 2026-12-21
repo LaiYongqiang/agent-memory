@@ -45,6 +45,7 @@
 | `F11` | [F11-new-trace](common/F11-new-trace.md) | Trace 统一追踪设计 |
 | `F12` | [F12-absolute-date-recall](common/F12-absolute-date-recall.md) | 绝对日期两侧共享规则：查询时间窗与写入事件时间（issue #252） |
 | `F14` | [F14-agent-core-llm](common/F14-agent-core-llm.md) | 通过可选的 agent-core 客户端提取和演进记忆（issue #454） |
+| `F15` | [F15-llm-gateway-headers](common/F15-llm-gateway-headers.md) | 按模型实例设置租户、路由和会话请求头（issue #455） |
 
 ## config 配置源与路由（`docs/features/config/`）
 

@@ -17,6 +17,7 @@ from jiuwen_memory.common.errors import (
     ValidationError,
 )
 from jiuwen_memory.common.llm.base import LLM, LlmProducer
+from jiuwen_memory.common.llm.headers import read_llm_headers
 from jiuwen_memory.common.loop_runner import LoopRunner
 from jiuwen_memory.common.type_def import ChatMessage
 
@@ -67,12 +68,13 @@ class AgentCoreLLM(LLM):
         self._model = config.get("llm_model")
         self._api_key = config.get("llm_api_key") or ""
         self._url = config.get("llm_base_url")
+        headers = read_llm_headers(config)
         verify = gateway_verify(config, "llm", component="agent_core")
-        self._bound_gateway = self._url if verify is False else None
+        self._bound_gateway = self._url if headers or verify is False else None
         self._tokens = _tokens(config.get("llm_max_tokens", 4096))
         self._policy = read_outbound_call_policy(config, "llm")
         provider = _provider(config.params.get("client_provider", "Anthropic"))
-        self._backend = provider(self._url, self._policy, verify)
+        self._backend = provider(self._url, self._policy, verify, headers=headers)
         self._runner = LoopRunner("agent-core-llm")
         self._lock = Lock()
         self._active = 0
@@ -124,7 +126,7 @@ class AgentCoreLLM(LLM):
             fallback_base_url=self._url,
         )
         if self._bound_gateway and not _same_gateway(self._bound_gateway, endpoint.base_url):
-            raise ValidationError("Reconfigure TLS before changing the gateway")
+            raise ValidationError("Reconfigure LLM headers and TLS before changing the gateway")
         if not (endpoint.model or "").strip() or not endpoint.api_key.strip():
             raise ValidationError("agent_core requires llm_model and llm_api_key")
         with self._lock:

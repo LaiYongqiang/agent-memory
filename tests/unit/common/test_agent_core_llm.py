@@ -2,6 +2,7 @@
 """AM 的模型契约和生命周期，无需安装可选的 agent-core。"""
 
 import asyncio
+import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
@@ -11,11 +12,13 @@ import pytest
 
 from jiuwen_memory.common.egress import inventory
 from jiuwen_memory.common.errors import HealthCheckError, LLMTimeoutError, ValidationError
+from jiuwen_memory.common.llm.headers import read_llm_headers
 from jiuwen_memory.common.llm.llm_impl import LlmProducer, agent_core_llm
 from jiuwen_memory.common.type_def import ChatMessage
 from jiuwen_memory.config import AssemblyContext, Config
 from jiuwen_memory.config.config_source import ConfigSourceProducer
 from jiuwen_memory.config.config_source_impl.dict_config_source import DictConfigSource
+from jiuwen_memory.config.context import ComponentConfig
 
 pytestmark = pytest.mark.unit
 
@@ -31,7 +34,7 @@ def calls(monkeypatch):
     recorded = []
 
     class Recording:
-        def __init__(self, base_url, policy, verify):
+        def __init__(self, base_url, policy, verify, *, headers):
             self.policy = policy
 
         async def invoke(self, endpoint, turns, max_tokens):
@@ -146,7 +149,7 @@ def test_managed_model_remains_owned_by_config_source():
 
 
 def stub_transport(monkeypatch, invoke):
-    def factory(base_url, policy, verify):
+    def factory(base_url, policy, verify, *, headers):
         return SimpleNamespace(invoke=invoke)
 
     monkeypatch.setattr(agent_core_llm, "_provider", lambda _: factory)
@@ -188,6 +191,83 @@ def test_deadline_and_health(monkeypatch):
             llm.health()
     finally:
         llm.close()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        "not-json",
+        "[]",
+        '{"X-Tenant": 123}',
+        '{"X-Tenant":"a", "x-tenant":"b"}',
+        '{"bad header":"a"}',
+        '{"X-Tenant":"a\\r\\nb"}',
+        '{"Host":"invalid"}',
+        '{"Anthropic-Version":"other"}',
+        '{"Authorization":"hidden"}',
+        '{"X-API-Key":"hidden"}',
+    ],
+)
+def test_invalid_gateway_headers_fail_before_loading_core(monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv("TEST_MODEL_HEADERS", raising=False)
+    else:
+        monkeypatch.setenv("TEST_MODEL_HEADERS", value)
+    with pytest.raises(ValidationError) as error:
+        build(llm_base_url="https://gateway.example", llm_headers_env="TEST_MODEL_HEADERS")
+    assert "hidden" not in str(error.value)
+
+
+@pytest.mark.parametrize("name", ["aUtHoRiZaTiOn", "X-API-KEY"])
+@pytest.mark.parametrize("key", ["static", ""])  # 空值表示稍后由配置源绑定
+def test_anthropic_headers_cannot_supply_credentials(monkeypatch, name, key):
+    monkeypatch.setenv("TEST_MODEL_HEADERS", json.dumps({"X-Tenant": "team", name: "hidden"}))
+    config = ComponentConfig(
+        params={
+            "llm_api_key": key,
+            "llm_base_url": "https://gateway.example",
+            "llm_headers_env": "TEST_MODEL_HEADERS",
+        },
+        ctx=AssemblyContext(),
+        target="agent_core",
+    )
+    with pytest.raises(ValidationError) as error:
+        read_llm_headers(config)
+    assert "hidden" not in str(error.value)
+
+
+@pytest.mark.parametrize("url", [None, "", "https://bad address.example"])
+def test_gateway_headers_require_explicit_address(monkeypatch, url):
+    monkeypatch.setenv("TEST_MODEL_HEADERS", '{"X-Tenant":"team"}')
+    with pytest.raises(ValidationError):
+        build(llm_base_url=url, llm_headers_env="TEST_MODEL_HEADERS")
+
+
+def test_gateway_is_pinned_during_late_binding(monkeypatch, calls):
+    monkeypatch.setenv("TEST_MODEL_HEADERS", '{"X-Tenant":"team"}')
+    params = {
+        "llm_base_url": "https://gateway.example/a/",
+        "llm_model": "sample",
+        "llm_api_key": "dummy",
+        "llm_headers_env": "TEST_MODEL_HEADERS",
+    }
+    ctx = Config.from_dict({"llm": {"alt": {"target": "agent_core", "params": params}}}).context()
+    source = DictConfigSource({})
+    ConfigSourceProducer.put("default", source, ctx=ctx)
+    model = LlmProducer.build_named("alt", ctx)
+    try:
+        source.put("llm.alt.base_url", "https://gateway.example/a")
+        source.put("llm.alt.api_key", "rotated")
+        model.health()
+        assert calls[0][0].api_key == "rotated"
+        for changed in ("https://gateway.example/b", "https://other.example/a/"):
+            source.put("llm.alt.base_url", changed)
+            with pytest.raises(ValidationError, match="gateway"):
+                model.generate("hi")
+        assert len(calls) == 1
+    finally:
+        model.close()
 
 
 @pytest.mark.parametrize("value", [None, 0, 1, "true", "false"])
