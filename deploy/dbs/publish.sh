@@ -37,3 +37,11 @@ index_digest="$(regctl image digest "$image" --require-list)"
 printf 'Image: %s\nIndex digest: %s\n' "$image" "$index_digest"
 printf '### DBS image\n\n- Pull: `docker pull %s`\n- Index: `%s`\n- Platforms: `linux/amd64`, `linux/arm64`\n' \
   "$image" "$index_digest" >> "$GITHUB_STEP_SUMMARY"
+
+if [ -n "${DBS_RELEASE_TAG:-}" ]; then
+  release_image="$repository:$DBS_RELEASE_TAG"
+  docker buildx imagetools create --tag "$release_image" "$repository@$index_digest"
+  test "$(regctl image digest "$release_image" --require-list)" = "$index_digest"
+  printf 'Release image: %s\n' "$release_image"
+  printf -- '- Release pull: `docker pull %s`\n' "$release_image" >> "$GITHUB_STEP_SUMMARY"
+fi
