@@ -7,6 +7,7 @@
 | 关联模块 | `jiuwen_memory/config/` |
 | 最近一次修订日期 | 2026-12-21 |
 | 关联特性文档 | `docs/features/config/F01-config-source.md`；Storage 实例动态配置见 `docs/features/config/F02-routing-storage.md`；Schema 抽取与更新装配见 `docs/features/construction/F08-entity-schema-extension.md`；Schema TemporalEntity 检索见 `docs/features/retrieval/F08-schema-temporal-entity.md`；SDK 运行日志接管见 `docs/features/api/F09-sdk-runtime-logging.md`；[个人记忆 Portal 设计](../features/entry/F01-personal-memory-portal.md)；写入真异步与批量编排见 `docs/features/control/F10-async-write-orchestration.md`、[F04 安全能力与设计决策](../features/common/F04-security-interfaces-and-encryption.md) |
+| 关联特性补充 | [可配置的 HTTPS JSON 向量化](../features/common/F13-http-json-embedding.md) |
 
 ## Portal 视频与 Embedding 模型配置
 
@@ -463,11 +464,24 @@ ConfigSource
   引用对应顶层命名空间的具名组件，或内联 `{target, params}`。支持相应存储能力时默认用
   `clustered` 和 `llm`。内置实现的 `params.llm` 引用具名 LLM，缺省为 `default`。
 - 文档画像通过 `globals.memory_consolidation.llm` 选择具名 LLM 或内联组件，缺省引用 `llm.default`。
+- 向量化实现 `http_json` 按批解析完整 HTTPS 地址 `embedder_base_url`、凭据 `embedder_api_key` 和按需使用的 `embedder_model`。地址改变须重新装配。用 `embedder_dim` 校验维度。自定义 CA 配置 `embedder_ssl_verify: true` 和 `embedder_ssl_ca_cert`，默认使用系统信任库。实例的 `params` 支持以下配置，示例见[可配置的 HTTPS JSON 向量化](../features/common/F13-http-json-embedding.md)。
+  - `skip_tls_verify` 仅接受实例布尔值，默认 false。true 仅供受控测试，跳过证书链和主机名校验并发出警告，禁止同时设置非空 `embedder_ssl_ca_cert`。
+  - `api_key_header` 默认 X-API-Key，直接发送密钥原值。`headers` 只配置非敏感的固定请求头，禁止与鉴权头及传输层保留头冲突。
+  - `body` 配置非空字符串、数值或布尔常量。`fields` 指定动态值对应的顶层键名，默认仅有 `text: text`。显式配置时 text 必填，model 和 request_id 可选，后者逐条生成 UUID。键名不可重复或覆盖常量。
+  - `success` 可选，按 path 定位业务状态，与 equals 作类型和值的严格比较。`response.path` 默认空列表，表示整个响应。路径列表由对象键名和非负数组下标组成。布尔选项 decode_json_string、unwrap_single_row 默认为 false，开启时依次解析字符串中的 JSON 并解开单行向量数组。
 - 对某实现无意义的 key（如 hashing 的 `api_key`）消费方必须忽略，不得当作错误。
+- **Core 模型的证书校验**　`llm.<实例>.params.skip_tls_verify` 仅接受布尔值，默认 `false`，不继承全局同名配置。仅限受控测试设置为 `true`，须显式提供 HTTPS 地址并留空 `llm_ssl_ca_cert`。开启后跳过证书链和主机名校验，变更网关必须重新装配。仅设置 `llm_ssl_verify: false` 仍校验系统信任链。
+- **Core 模型**　`llm.<实例>.target` 选择 `agent_core`，`params.client_provider` 当前支持 `Anthropic`（默认）。复用 `llm_model`、`llm_api_key`、`llm_base_url`、`llm_timeout`、`llm_max_retries`、`llm_ssl_verify` 和 `llm_ssl_ca_cert`。模型、密钥、地址按原有具名命名空间逐次绑定。`llm_max_tokens` 默认为 4096，调用可用正整数 `max_tokens` 覆盖。详见 [F14](../features/common/F14-agent-core-llm.md)。
+- **Core 模型网关请求头**　实例参数 `params.llm_headers_env` 指向保存 JSON 字符串映射的环境变量。禁止覆盖认证或协议字段。非空附加头要求显式指定 HTTPS 地址，只允许发往绑定的网关。详见 [F15](../features/common/F15-llm-gateway-headers.md)。
+
 - **消费约定**：OpenAI 兼容 Embedder/LLM、API Reranker 须在每次业务调用路径解析 `model`/`api_key`/`base_url`；连接型 Store 须在取客户端路径解析连接类 key；凭证或连接串变化时重建客户端。
 - PolicyManager 键（`scope.require_space`、lifecycle 目标等）**不是** ConfigSource key。
 
 ### 同实例晚绑定（优先）与多实例切换（次选）
+
+`RoutingKVStore.auxiliary_key_max_chars` 取自当前绑定或活动的 KV。Schema 属性索引在
+一次 Scope 变更内通过 `bind_coordination` 绑定存储，在同一实例上选择成员键格式和执行写删。
+下次变更重新解析活动存储。该属性由后端提供，无需新增 YAML 配置。
 
 ```text
 优先——同实例晚绑定：
