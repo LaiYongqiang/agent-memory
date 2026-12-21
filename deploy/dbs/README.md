@@ -9,3 +9,9 @@
 正式出包时可选填 `release_tag`，例如 `dbs-20261221.1`。留空时沿用提交 SHA 标签。填写后，流水线把同一个双架构镜像索引加上版本标签，并回读确认版本标签与 SHA 标签的摘要一致。SHA 及其架构后缀留给流水线自动生成。
 
 只跑构建和冒烟时，取消勾选 **Publish to Docker Hub after both smoke jobs pass**。两个架构的已验收 OCI 镜像可在该次运行的 Artifacts 中下载。
+
+## Claude 运行依赖
+
+镜像安装 `agent` 可选依赖和 Anthropic SDK。构建时执行 `pip check` 并直接导入 Messages 客户端，缺包或接口不兼容会中止构建。这两项检查无需凭据，也不调用模型。
+
+使用 Claude 时将 `memory_api.llm.default.target` 设置为 `agent_core`，将该实例的 `params.client_provider` 设置为 `Anthropic`。配置好网关后按[Claude 连接用例](../../tests/integration/deploy/claude_gateway_smoke/README.md)验证请求头和实际回复。

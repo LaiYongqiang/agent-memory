@@ -1,6 +1,8 @@
 # Runtime dependency versions from the tested Python 3.11 Linux image.
 annotated-types==0.8.0
-anyio==4.16.0
+anthropic==2.23.0
+# Required by openjiuwen 0.1.23 (>=4.14.2,<4.15).
+anyio==4.14.2
 argon2-cffi==25.1.0
 argon2-cffi-bindings==26.2.0
 cffi==2.1.1
@@ -13,6 +15,7 @@ jieba==0.42.1
 jiter==0.19.0
 numpy==2.4.6
 openai==3.65.0
+openjiuwen==0.1.23
 pycparser==3.12
 pydantic==2.14.4
 pydantic-core==2.50.5
