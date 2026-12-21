@@ -1,0 +1,78 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+name: dbs-agent-memory
+
+services:
+  mariadb:
+    image: ${DBS_MARIADB_IMAGE:-mariadb:11.8.8@sha256:24e76fcec8c003a0362d0dd53f4806e7e79458d7fdeaf47437760e19496f5a9c}
+    environment:
+      MARIADB_DATABASE: agent_memory
+      MARIADB_USER: agent_memory
+      MARIADB_PASSWORD: ${DBS_DB_PASSWORD:-}
+      MARIADB_ROOT_PASSWORD: ${DBS_DB_ROOT_PASSWORD:-}
+    volumes:
+      - mariadb-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  agent-memory:
+    image: ${DBS_AGENT_IMAGE:-${DBS_DEFAULT_AGENT_IMAGE:-dbs-agent-memory:94531a4d9ccc}}
+    pull_policy: never
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    environment:
+      DBS_MARIADB_DSN: mariadb://agent_memory:${DBS_DB_PASSWORD:-}@mariadb:3306/agent_memory
+      DBS_MARIADB_VECTOR_DSN: mariadb://agent_memory:${DBS_DB_PASSWORD:-}@mariadb:3306/agent_memory_vector
+      AGENT_MEMORY_ROOT_API_KEY: ${AGENT_MEMORY_ROOT_API_KEY:-}
+      DBS_EMBEDDING_BASE_URL: ${DBS_EMBEDDING_BASE_URL:-http://embedding:8080/v1}
+      DBS_EMBEDDING_API_KEY: ${DBS_EMBEDDING_API_KEY:-local-tei}
+      DBS_EMBEDDING_HEALTH_URL: ${DBS_EMBEDDING_HEALTH_URL:-}
+    volumes:
+      - ./agent-memory.yaml:/config/agent-memory.yaml:ro
+      - ./ready.py:/checks/ready.py:ro
+      - ./smoke.py:/checks/smoke.py:ro
+    ports:
+      - "127.0.0.1:${DBS_HTTP_PORT:-18137}:8137"
+    healthcheck:
+      test: ["CMD", "python", "/checks/ready.py"]
+      interval: 5s
+      timeout: 15s
+      retries: 30
+
+  embedding:
+    profiles: [embedding]
+    image: ${DBS_TEI_IMAGE:-${DBS_DEFAULT_TEI_IMAGE:-ghcr.io/huggingface/text-embeddings-inference:cpu-1.10@sha256:dea45f2894045c6679a26d2327944311ca89bc06e6f4eecfd160937ce63e1896}}
+    command: ["--model-id", "/model", "--pooling", "cls", "--port", "8080", "--auto-truncate"]
+    environment:
+      HF_HUB_OFFLINE: "1"
+      MAX_BATCH_TOKENS: ${DBS_EMBEDDING_MAX_BATCH_TOKENS:-512}
+    volumes:
+      - type: bind
+        source: ${DBS_EMBEDDING_MODEL_DIR:-./models/bge-m3}/config.json
+        target: /model/config.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DBS_EMBEDDING_MODEL_DIR:-./models/bge-m3}/tokenizer.json
+        target: /model/tokenizer.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DBS_EMBEDDING_MODEL_DIR:-./models/bge-m3}/pytorch_model.bin
+        target: /model/pytorch_model.bin
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 3s
+      timeout: 2s
+      retries: 40
+
+volumes:
+  mariadb-data:
