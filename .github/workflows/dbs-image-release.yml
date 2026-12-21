@@ -7,6 +7,10 @@ on:
         description: Publish to Docker Hub after both smoke jobs pass
         type: boolean
         default: true
+      release_tag:
+        description: Optional release tag (example dbs-20261221.1)
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -27,9 +31,20 @@ jobs:
         env:
           DBS_WORKFLOW_REF: ${{ job.workflow_ref }}
           revision: ${{ job.workflow_sha }}
+          DBS_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           printf 'Delivery workflow: %s\n' "$DBS_WORKFLOW_REF"
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          if [ -n "$DBS_RELEASE_TAG" ]; then
+            if [[ ! "$DBS_RELEASE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+              echo "::error::release_tag must be a valid Docker tag, for example dbs-20261221.1."
+              exit 1
+            fi
+            if [[ "$DBS_RELEASE_TAG" =~ ^[0-9a-f]{40}(-(amd64|arm64))?$ ]]; then
+              echo "::error::Commit SHA tags and their architecture suffixes are reserved."
+              exit 1
+            fi
+          fi
           printf 'sha=%s\n' "$revision" >> "$GITHUB_OUTPUT"
           printf 'DBS source commit: `%s`\n' "$revision" >> "$GITHUB_STEP_SUMMARY"
 
@@ -144,5 +159,7 @@ jobs:
           fi
           printf '%s' "$DOCKERHUB_TOKEN" | docker login --username laiyongqiang --password-stdin
 
-      - name: Push each tested image and verify the SHA tag
+      - name: Push and verify the multi-platform image tags
+        env:
+          DBS_RELEASE_TAG: ${{ inputs.release_tag }}
         run: bash deploy/dbs/publish.sh "$RUNNER_TEMP/dbs-images"

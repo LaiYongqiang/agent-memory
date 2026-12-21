@@ -6,4 +6,6 @@
 
 发布作业使用 `dbs-dockerhub` 环境的 `DOCKERHUB_TOKEN`。请为 `laiyongqiang` 账号配置有 Docker Hub Read & Write 权限的访问令牌。发布失败时可重试失败的作业，它会继续使用本次运行通过验证且尚未过期的产物。
 
+正式出包时可选填 `release_tag`，例如 `dbs-20261221.1`。留空时沿用提交 SHA 标签。填写后，流水线把同一个双架构镜像索引加上版本标签，并回读确认版本标签与 SHA 标签的摘要一致。SHA 及其架构后缀留给流水线自动生成。
+
 只跑构建和冒烟时，取消勾选 **Publish to Docker Hub after both smoke jobs pass**。两个架构的已验收 OCI 镜像可在该次运行的 Artifacts 中下载。
