@@ -51,6 +51,10 @@ memory_api:
 使用当前模型实例绑定的 `llm_api_key`，由 SDK 生成单个认证头。每次调用前检查
 `ANTHROPIC_CUSTOM_HEADERS`，拒绝重复注入 `Authorization` 或 `X-Api-Key`。
 
+网关限定使用 `x-api-key` 时，可选用[独立回退镜像](../../../deploy/claude-compat/README.md)。
+它保留 Core 0.1.23，使用 Anthropic 0.125.0 生成单一认证头及 `2023-06-01` 协议日期。
+限制变更范围可以避免影响使用 Bearer 的部署。构建时检查请求格式，真实网关仍需单独验收。
+
 ## 取舍
 
 - 通过注册式 `agent_core` 入口显式选择 Core，保留已有 OpenAI、DashScope 和 Echo 的装配流程。使用新模型时只需更改对应的具名实例。另有独立 SDK 适配方案 [#630](https://gitcode.com/openJiuwen/agent-memory/pull/630)，两个入口可以独立评审。
