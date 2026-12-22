@@ -5,6 +5,15 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONPATH=/app:/app/jiuwen_memory_entry/core
 WORKDIR /app
 
+# Keep the previous Swarm command path for deployments that override CMD.
+# Data and key directories must come from the deployment, never from the image.
+RUN pip install --no-cache-dir watchdog==7.1.1 sqlite-vec==0.1.9 \
+    && install -d -m 0770 -o 1000 -g 0 /app/agent-memory/config
+COPY docker/jiuwenswarm-ee/serve.py docker/jiuwenswarm-ee/update_conf.py \
+     /app/agent-memory/docker/jiuwenswarm-ee/
+COPY docker/jiuwenswarm-ee/start.sh /app/agent-memory/docker/jiuwenswarm-ee/start-ee.sh
+COPY docker/jiuwenswarm-ee/start-mariadb.sh /app/agent-memory/docker/jiuwenswarm-ee/start.sh
+
 COPY pyproject.toml ./
 COPY jiuwen_memory ./jiuwen_memory
 COPY jiuwen_memory_entry ./jiuwen_memory_entry
@@ -17,5 +26,4 @@ RUN python -m pip check \
 
 EXPOSE 8137
 ENTRYPOINT ["sh", "-c", "if [ -n \"$DBS_EMBEDDING_BASE_URL\" ]; then export DBS_EMBEDDER_TARGET=openai; fi; exec \"$@\"", "--"]
-CMD ["python", "-m", "jiuwen_memory_entry.http_server", "--auth-mode", "required", \
-     "--host", "0.0.0.0", "--port", "8137", "/config/agent-memory.yaml"]
+CMD ["/bin/bash", "/app/agent-memory/docker/jiuwenswarm-ee/start.sh"]

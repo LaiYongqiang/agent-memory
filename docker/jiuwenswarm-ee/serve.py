@@ -18,7 +18,13 @@ from jiuwen_memory.common.security.authentication.authentication_impl.memory_key
 )
 from jiuwen_memory.common.security.authentication.key_store import fingerprint
 from jiuwen_memory.common.security.types import Role
-from jiuwen_memory_entry.http_server.__main__ import OFFLINE, HttpServer, load_config, load_layer
+from jiuwen_memory_entry.http_server.__main__ import (
+    OFFLINE,
+    HttpServer,
+    _cli_termination,
+    load_config,
+    load_layer,
+)
 
 ROOT = Path("/run/memory-keys")
 KEYS = ROOT / "tenants"
@@ -31,7 +37,10 @@ def tenant_scope(parts: list[str]) -> Scope:
     if not isinstance(parts, list) or len(parts) != 3 or not all(isinstance(s, str) for s in parts):
         raise ValueError("Expected a tenant triple")
     parts = [s.strip() for s in parts]
-    if any(not s or s == "default" or "::" in s or s.startswith(":") or s.endswith(":") for s in parts):
+    if any(
+        not s or s == "default" or "::" in s or s.startswith(":") or s.endswith(":")
+        for s in parts
+    ):
         raise ValueError("Invalid tenant triple")
     # MD5 is the existing routing identifier, never an authentication credential.
     tenant = hashlib.md5("::".join(parts).encode(), usedforsecurity=False).hexdigest()
@@ -100,7 +109,8 @@ def main(config_path: str) -> None:
     if auth.mode() != "api_key" or not isinstance(auth.key_store, InMemoryKeyStore):
         raise ValueError("EE tenant keys require API key authentication with the memory store")
     restore_keys(auth.key_store)
-    with Issuer(auth.key_store) as issuer:
+    # Drain in-flight HTTP calls and release the instance lock on Pod termination.
+    with _cli_termination(), Issuer(auth.key_store) as issuer:
         threading.Thread(target=issuer.serve_forever, daemon=True).start()
         try:
             server.serve("0.0.0.0", 8137)

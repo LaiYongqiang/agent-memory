@@ -2,20 +2,48 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 # Verify a built image without a registry, model credentials or host mounts.
 set -euo pipefail
-image=${1:?Usage: bash smoke.sh IMAGE}
+image=${1:?Usage: bash smoke.sh IMAGE [--mariadb]}
+mode=${2:-}
+if [[ -n "$mode" && "$mode" != --mariadb ]]; then exit 2; fi
 cd "$(dirname "$0")"
 
+cid= keys= data= fixture=
 cleanup() {
     if [[ -n ${cid:-} ]]; then docker rm -f "$cid" >/dev/null; fi
     if [[ -n ${keys:-} ]]; then docker volume rm "$keys" >/dev/null; fi
+    if [[ -n ${fixture:-} ]]; then docker volume rm "$fixture" >/dev/null; fi
     if [[ -n ${data:-} ]]; then docker volume rm "$data" >/dev/null; fi
 }
 trap cleanup EXIT
 data=$(docker volume create)
 keys=$(docker volume create)
 
+options=(--network none)
+if [[ "$mode" == --mariadb ]]; then
+    # Only initialize volumes created by this test. No deployment credentials are needed.
+    fixture=$(docker volume create)
+    docker run --rm -i --network none --user 0:0 -v "$fixture:/tmp" \
+        -v "$data:/app/agent-memory/data" -v "$keys:/run/memory-keys" \
+        --entrypoint python "$image" -c '
+import os, secrets, sys, yaml
+from pathlib import Path
+
+for root in ("/app/agent-memory/data", "/run/memory-keys"):
+    os.chown(root, 1000, 1000)
+profile = yaml.safe_load(sys.stdin)
+auth = profile["memory_api"]["security"]["default"]["params"]["authenticator"]
+auth["params"]["root_api_key"] = secrets.token_hex(32)
+path = Path("/tmp/agent-memory-config.yml")
+path.write_text(yaml.safe_dump(profile))
+path.chmod(0o400)
+os.chown(path, 1000, 1000)
+' < config.example.yml
+    options+=(--user 1000:1000 --workdir /app/agent-memory --stop-signal SIGTERM
+             -e HOME=/tmp -v "$fixture:/tmp")
+fi
 for phase in write reopen; do
-    cid=$(docker run -d --network none -v "$data:/app/agent-memory/data" -v "$keys:/run/memory-keys" \
+    cid=$(docker run -d "${options[@]}" \
+        -v "$data:/app/agent-memory/data" -v "$keys:/run/memory-keys" \
         -e JIUWEN_MEMORY_ISSUE_TENANT_KEYS=true "$image")
     docker exec -i "$cid" /usr/local/bin/python3 - "$phase" <<'PY'
 import hashlib
@@ -115,6 +143,14 @@ PY
     docker rm "$cid" >/dev/null
     cid=
 done
+
+# The combined image must not fall back to the example profile if the mount is absent.
+if [[ "$mode" == --mariadb ]]; then
+    status=0
+    docker run --rm --network none -e JIUWEN_MEMORY_ISSUE_TENANT_KEYS=true "$image" || status=$?
+    [[ "$status" == 1 ]] || exit 1
+    exit 0
+fi
 
 # Exercise the same startup hook with a node file and an empty FileOrCreate placeholder.
 docker run --rm -i --network none "$image" /usr/local/bin/python3 - <<'PY'
