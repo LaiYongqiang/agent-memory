@@ -19,6 +19,7 @@ logs/
 .env
 .env.*
 deploy/docker/.env
+deploy/dbs/.env
 evaluation/benchmark/data/
 automated_testing/data/
 results.json
@@ -29,3 +30,4 @@ results.json
 # Local model weights are bound at runtime and packaged separately.
 deploy/docker/models/
 deploy/docker/local/.venv-modelscope/
+deploy/dbs/models/

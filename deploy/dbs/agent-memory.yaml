@@ -1,0 +1,53 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+profile: dbs-local
+
+memory_api:
+  globals:
+    write_document: false
+    vector_enabled: true
+    graph_enabled: false
+    layers_index_enabled: false
+    rerank_enabled: false
+    embedder_dim: 1024
+    embedder_base_url: ${DBS_EMBEDDING_BASE_URL}
+    embedder_model: BAAI/bge-m3
+    embedder_api_key: ${DBS_EMBEDDING_API_KEY}
+    embedder_max_batch: 16
+  embedder:
+    default: ${DBS_EMBEDDER_TARGET:-hashing}
+  scheduler:
+    default: async_timer
+  lock:
+    dreaming: memory
+  kv_store:
+    default:
+      target: mariadb
+      params:
+        dsn: ${DBS_MARIADB_DSN}
+        auto_create_schema: false
+  vector_store:
+    default:
+      target: mariadb
+      params:
+        dsn: ${DBS_MARIADB_VECTOR_DSN}
+        table: agent_memory_vectors
+        dim: 1024
+        metric_type: COSINE
+        auto_create_schema: false
+  fulltext_store:
+    default:
+      target: mariadb
+      params:
+        dsn: ${DBS_MARIADB_DSN}
+        table: agent_memory_fulltext
+        auto_create_schema: false
+  security:
+    default:
+      target: standard
+      params:
+        authenticator: local_admin
+  authenticator:
+    local_admin:
+      target: api_key
+      params:
+        root_api_key: ${AGENT_MEMORY_ROOT_API_KEY}
