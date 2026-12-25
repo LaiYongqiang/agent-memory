@@ -13,6 +13,9 @@ COPY deploy/dbs/swarm-compat/serve.py deploy/dbs/swarm-compat/update_conf.py \
      /app/agent-memory/docker/jiuwenswarm-ee/
 COPY deploy/dbs/swarm-compat/start.sh /app/agent-memory/docker/jiuwenswarm-ee/start-ee.sh
 COPY deploy/dbs/swarm-compat/start-mariadb.sh /app/agent-memory/docker/jiuwenswarm-ee/start.sh
+COPY docker/jiuwenswarm-ee/start.sh docker/jiuwenswarm-ee/serve.py \
+     docker/jiuwenswarm-ee/update_conf.py docker/jiuwenswarm-ee/config.example.yml \
+     /app/agent-memory/docker/jiuwenswarm-ee/trusted/
 
 COPY pyproject.toml ./
 COPY jiuwen_memory ./jiuwen_memory

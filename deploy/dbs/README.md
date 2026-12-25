@@ -16,9 +16,21 @@
 
 使用 Claude 时将 `memory_api.llm.default.target` 设置为 `agent_core`，将该实例的 `params.client_provider` 设置为 `Anthropic`。配置好网关后按[Claude 连接用例](../../tests/integration/deploy/claude_gateway_smoke/README.md)验证请求头和实际回复。
 
-## Swarm 企业版兼容启动
+## Swarm 企业鉴权
 
-该镜像仍使用 `/app/agent-memory/docker/jiuwenswarm-ee/start.sh` 作为启动路径。未设置 `JIUWEN_MEMORY_ISSUE_TENANT_KEYS` 或值为 `false` 时，按原有命令加载 `/config/agent-memory.yaml`，监听 8137 并要求鉴权。
+镜像沿用 `/app/agent-memory/docker/jiuwenswarm-ee/start.sh`。启动方式由部署环境选择。
+
+| 模式 | 环境变量 | 配置 |
+| --- | --- | --- |
+| 标准 DBS HTTP | 两个开关留空或设为 `false` | `/config/agent-memory.yaml` |
+| AgentServer 共享密钥鉴权 | `JIUWEN_MEMORY_EE_INTERNAL=true` | [上游企业版配置](../../docker/jiuwenswarm-ee/config.example.yml)或挂载的 `trusted` 配置 |
+| 旧租户签发 | `JIUWEN_MEMORY_ISSUE_TENANT_KEYS=true` | 下方的旧版挂载要求 |
+
+两个 Swarm 开关互斥。使用上游企业入口时，通过部署 Secret 向 AgentServer 和 Agent Memory 注入相同的 `JIUWEN_MEMORY_API_KEY`，挂载对运行用户可写的 `/app/agent-memory/data`。如果挂载 `/tmp/agent-memory-config.yml`，它必须选择 `trusted` 鉴权。网络和身份头约定沿用[上游企业版部署说明](../../docker/jiuwenswarm-ee/README.md#内网部署)。
+
+在仓库根目录运行 `bash deploy/dbs/swarm-internal/smoke.sh IMAGE` 可验证新用户首次请求、Bot 和用户隔离、重启复用，以及缺少密钥或同时开启两种模式时拒绝启动。
+
+## 旧租户签发兼容
 
 复用已部署的单副本企业版服务时，保留原有运行 UID、卷和挂载权限，设置 `JIUWEN_MEMORY_ISSUE_TENANT_KEYS=true`。准备以下三处挂载后再启动。
 
