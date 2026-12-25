@@ -510,6 +510,7 @@ class ProbeResult:
     importable: tuple[str, ...]
     state: Literal["found", "suspected", "unavailable"]
     reason: str = ""
+    blocker: str = ""
 
 
 @dataclass
@@ -573,7 +574,7 @@ class ConnectOutcome:
     state: str
     message: str = ""
     issue: str = ""
-    preserved_modified_skill: bool = False
+    confirmation: dict | None = None
 
 
 @contextmanager
@@ -689,6 +690,7 @@ def _blocking_reason(
     grant: ScanGrant,
     *,
     allow_dsh_reconnect: bool = False,
+    allow_suspended: bool = False,
 ) -> tuple[str, str, str]:
     """Why ``result`` must not be connected: ``(reason, install id, message)``.
 
@@ -702,11 +704,16 @@ def _blocking_reason(
     from jiuwen_memory_entry.local.install import (
         STATE_CONNECTED,
         STATE_DISCONNECTED,
+        SWARM_CLEANUP_REQUIRED,
         canonical_instance,
         dsh_profile_ownership,
     )
 
     key = instance_key(result.host, result.instance)
+    matching = [install for install in installs if _same_instance(install, result)]
+    for install in matching:
+        if install.swarm_pending == "cleanup":
+            return "conflict", install.install_id, SWARM_CLEANUP_REQUIRED
     if result.host == "dsh" and result.instance.get("profile") in {"desktop", "web"}:
         status = dsh_profile_ownership(
             installs, canonical_instance(result.host, result.instance)
@@ -717,10 +724,11 @@ def _blocking_reason(
             return "connected", status.install_id, "already connected"
         if allow_dsh_reconnect:
             return "", "", ""
-    matching = [install for install in installs if _same_instance(install, result)]
     for install in matching:
         if install.state == STATE_CONNECTED:
             return "connected", install.install_id, "already connected"
+    if not allow_suspended and any(install.swarm_pending for install in matching):
+        return "suspended", "", "suspended by Swarm"
     if key in grant.dismissed:
         return "ignored", "", "ignored by the user"
     if key in grant.manual:
@@ -738,6 +746,9 @@ def _install_health(installs: Sequence[Installation]) -> tuple[str, str, str]:
     from jiuwen_memory_entry.local.mcp_check import VERIFIED
 
     for install in installs:
+        if install.swarm_pending == "cleanup":
+            return "failed", "cleanup_incomplete", install.install_id
+    for install in installs:
         if install.state == STATE_CONNECTED:
             if install.mcp_check and install.mcp_check != VERIFIED:
                 return "failed", install.mcp_check, install.install_id
@@ -754,14 +765,14 @@ class InstanceConnection:
     """Read-only state of one probed instance in the saved connection state.
 
     ``state`` is ``eligible`` when a scan may connect it, otherwise
-    ``connected`` / ``ignored`` / ``manual`` / ``disconnected``; instances the
-    probe did not confirm as ``found`` are ``unavailable``.
+    ``connected`` / ``ignored`` / ``manual`` / ``disconnected`` / ``suspended`` / ``conflict``.
+    Instances the probe did not confirm as ``found`` are ``unavailable``.
     """
 
     key: str
     state: Literal[
         "eligible", "connected", "ignored", "manual", "disconnected", "conflict",
-        "unavailable",
+        "unavailable", "suspended",
     ]
     install_id: str = ""
     reason: str = ""
@@ -782,6 +793,7 @@ def _classify_result(
         "ignored": "ignored",
         "manual": "manual",
         "disconnected": "disconnected",
+        "suspended": "suspended",
         "conflict": "conflict",
     }.get(reason, "eligible")
     ambiguous = _ambiguous_disconnect(installs, result.host, result.instance)
@@ -878,6 +890,9 @@ def _connect_one(
     allow_excluded: bool = False,
     http: HttpAgentTarget | None = None,
     background: bool = False,
+    check_replacements: bool = False,
+    replace_confirmed: bool = False,
+    replacement_token: str = "",
 ) -> ConnectOutcome:
     """Connect one instance unless the probe or the user's earlier decisions rule it out.
 
@@ -888,9 +903,12 @@ def _connect_one(
     from jiuwen_memory_entry.local.install import (
         DEFAULT_CAPTURE,
         STATE_DISCONNECTED,
+        HostConfigConflict,
         InstanceRef,
+        canonical_instance,
         connect,
         covered_instances,
+        replacement_check,
     )
 
     key = instance_key(result.host, result.instance)
@@ -907,7 +925,7 @@ def _connect_one(
     ignored_before_connect = ScanIgnoreSnapshot.from_grant(grant)
     stale_ignore = key in grant.dismissed or key in grant.manual
     restore_connected = explicit and reason == "connected" and stale_ignore
-    if explicit and reason in {"ignored", "manual", "disconnected"}:
+    if explicit and reason in {"ignored", "manual", "disconnected", "suspended"}:
         trial_grant = replace(
             grant,
             **_cleared_ignore_fields(
@@ -917,10 +935,17 @@ def _connect_one(
                 include_keys=(key,),
             ),
         )
-        reason, install_id, message = _blocking_reason(installs, result, trial_grant)
+        reason, install_id, message = _blocking_reason(
+            installs, result, trial_grant, allow_suspended=True
+        )
         if reason == "connected":
             restore_connected = True
-    if restore_connected:
+    check_connected_replacement = (
+        selected and check_replacements and not background
+    )
+    if check_connected_replacement and reason == "connected":
+        reason = ""
+    elif restore_connected:
         try:
             _restore_ignored_state(home, (key,), ignored_before_connect)
         except Exception as exc:  # noqa: BLE001 - the host is already connected
@@ -944,19 +969,61 @@ def _connect_one(
             key, result.host, install_id,
             state, message,
         )
-    preserve_skill = explicit and result.host == "hermes"
+    replacements = ()
+    checked_token = ""
+    if check_replacements and not background:
+        try:
+            ref = InstanceRef(result.host, **result.instance)
+            checked = replacement_check(
+                home,
+                result.host,
+                ref,
+                http_url=getattr(http, "url", ""),
+            )
+        except HostConfigConflict as exc:
+            return ConnectOutcome(
+                key, result.host, "", "incomplete", str(exc), exc.code
+            )
+        except (OSError, ValueError) as exc:
+            return ConnectOutcome(
+                key, result.host, "", "incomplete", f"{type(exc).__name__}: {exc}",
+                "connect_failed",
+            )
+        if checked is not None:
+            if not checked.known_residual and (
+                not replace_confirmed or replacement_token != checked.token
+            ):
+                return ConnectOutcome(
+                    key,
+                    result.host,
+                    "",
+                    "needs_confirmation",
+                    "existing memory access configuration requires confirmation",
+                    "replacement_required",
+                    confirmation={
+                        "items": [item.public() for item in checked.items],
+                        "replacement_token": checked.token,
+                    },
+                )
+            replacements = checked.items
+            checked_token = checked.token
     if http is not None:
         connected = http.connect(
             home,
             result,
-            preserve_modified_skill=preserve_skill,
             restore_scan=explicit,
             ignored_before=ignored_before_connect if explicit else None,
+            replacements=replacements,
+            replacement_token=checked_token,
+            reapply=explicit,
         )
     else:
         options = {}
+        if replacements:
+            options["replacements"] = replacements
+            options["replacement_token"] = checked_token
         if explicit and result.instance.get("config_root"):
-            ref = InstanceRef(result.host, **result.instance)
+            ref = canonical_instance(result.host, result.instance)
             options["expected_root"] = ref.config_root
             previous = max(
                 (i for i in installs
@@ -965,8 +1032,6 @@ def _connect_one(
             )
             if previous:
                 options["reconnect_id"] = previous.install_id
-        if preserve_skill:
-            options["preserve_modified_skill"] = True
         resumable = any(_same_instance(install, result) for install in installs)
         connected = connect(
             home,
@@ -991,10 +1056,9 @@ def _connect_one(
         key,
         result.host,
         connected.install_id,
-        connected.state,
+        "skipped" if background and connected.issue == "worker_stopped" else connected.state,
         connected.message,
         connected.issue,
-        getattr(connected, "preserved_modified_skill", False),
     )
     dismissed_now = key in _dismissed_keys(home)
     dismissed_during_connect = (
@@ -1061,6 +1125,17 @@ def _record_outcomes(
     to ``manual`` and reset its count, a success resets it as well.
     """
     outcomes = list(outcomes)
+    if background:
+        from jiuwen_memory_entry.local._swarm import _check_connection, _WorkerStopped
+
+        try:
+            _check_connection(home)
+        except _WorkerStopped:
+            # Losing the Worker says nothing about the host's health.
+            return [
+                replace(item, state="skipped") if item.state in FAILED_OUTCOMES else item
+                for item in outcomes
+            ]
     offered = {instance_key(result.host, result.instance): result for result in results}
     dsh_keys = sorted({
         outcome.key
@@ -1105,7 +1180,7 @@ def _record_outcomes(
                         ):
                             continue
                     elif background and outcome.state in FAILED_OUTCOMES:
-                        if current_dsh.state in {"connected", "conflict"}:
+                        if current_dsh.state in {"connected", "conflict", "cleanup"}:
                             continue
                         if current_dsh.state == "installing":
                             if (
@@ -1162,6 +1237,10 @@ def connect_results(
     selected: bool = False,
     allow_excluded: bool = False,
     http: HttpAgentTarget | None = None,
+    check_replacements: bool = False,
+    replace_confirmed: bool = False,
+    replacement_token: str = "",
+    replace_confirm: Callable[[object], bool] | None = None,
 ) -> list[ConnectOutcome]:
     """Connect scanned instances one by one; one failure never stops the rest.
 
@@ -1182,6 +1261,49 @@ def connect_results(
     outcomes: list[ConnectOutcome] = []
     for result in results:
         key = instance_key(result.host, result.instance)
+        confirmed = replace_confirmed
+        confirmed_token = replacement_token if replace_confirmed else ""
+        manual_check = not background and check_replacements
+        unconfirmed = manual_check and not confirmed
+        if replace_confirm is None:
+            unconfirmed = False
+        if result.state == "found" and unconfirmed:
+            from jiuwen_memory_entry.local.install import (
+                HostConfigConflict,
+                InstanceRef,
+                replacement_check,
+            )
+
+            try:
+                checked = replacement_check(
+                    home,
+                    result.host,
+                    InstanceRef(result.host, **result.instance),
+                    http_url=getattr(http, "url", ""),
+                )
+            except HostConfigConflict as exc:
+                outcomes.append(
+                    ConnectOutcome(key, result.host, "", "incomplete", str(exc), exc.code)
+                )
+                continue
+            except (OSError, ValueError) as exc:
+                outcomes.append(
+                    ConnectOutcome(
+                        key, result.host, "", "incomplete",
+                        f"{type(exc).__name__}: {exc}", "connect_failed",
+                    )
+                )
+                continue
+            if checked is not None:
+                confirmed_token = checked.token
+                if not checked.known_residual and not replace_confirm(checked):
+                    outcomes.append(
+                        ConnectOutcome(key, result.host, "", "skipped",
+                                       "replacement was not confirmed")
+                    )
+                    continue
+                if not checked.known_residual:
+                    confirmed = True
         try:
             with ExitStack() as locks:
                 try:
@@ -1206,6 +1328,9 @@ def connect_results(
                         home, result, installs, grant, confirm,
                         selected=selected, allow_excluded=allow_excluded,
                         http=http, background=background,
+                        check_replacements=check_replacements,
+                        replace_confirmed=confirmed,
+                        replacement_token=confirmed_token,
                     )
                 )
         except Exception as exc:
@@ -1235,7 +1360,7 @@ def connect_results(
 
 
 @contextmanager
-def instance_lock(home: MemoryHome, key: str):
+def instance_lock(home: MemoryHome, key: str, *, timeout: float = 30):
     """Serialize a Portal operation with CLI and periodic scans of the same instance."""
     home.run_dir.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256(key.encode()).hexdigest()
@@ -1246,7 +1371,9 @@ def instance_lock(home: MemoryHome, key: str):
     if path in held:
         yield
         return
-    with file_lock(path, timeout=30, conflict_message="another operation is updating this client"):
+    with file_lock(
+        path, timeout=timeout, conflict_message="another operation is updating this client"
+    ):
         held.add(path)
         try:
             yield
@@ -1365,7 +1492,11 @@ def include_instance(
         with _writable_grant_lock(home):
             grant = load_scan_grant(home)
             ignored = key in grant.dismissed or key in grant.manual
-            ambiguous, disconnected_ok = _key_disconnect_state(_installs(home), key)
+            installs = _installs(home)
+            for install in installs:
+                if install.swarm_pending and key in _covered_instance_keys(install):
+                    return False
+            ambiguous, disconnected_ok = _key_disconnect_state(installs, key)
             if ambiguous or (not ignored and not disconnected_ok):
                 return False
             included = grant.included if key in grant.included else (*grant.included, key)

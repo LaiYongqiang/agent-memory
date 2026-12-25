@@ -9,10 +9,10 @@ WORKDIR /app
 # Data and key directories must come from the deployment, never from the image.
 RUN pip install --no-cache-dir watchdog==7.1.1 sqlite-vec==0.1.9 \
     && install -d -m 0770 -o 1000 -g 0 /app/agent-memory/config
-COPY docker/jiuwenswarm-ee/serve.py docker/jiuwenswarm-ee/update_conf.py \
+COPY deploy/dbs/swarm-compat/serve.py deploy/dbs/swarm-compat/update_conf.py \
      /app/agent-memory/docker/jiuwenswarm-ee/
-COPY docker/jiuwenswarm-ee/start.sh /app/agent-memory/docker/jiuwenswarm-ee/start-ee.sh
-COPY docker/jiuwenswarm-ee/start-mariadb.sh /app/agent-memory/docker/jiuwenswarm-ee/start.sh
+COPY deploy/dbs/swarm-compat/start.sh /app/agent-memory/docker/jiuwenswarm-ee/start-ee.sh
+COPY deploy/dbs/swarm-compat/start-mariadb.sh /app/agent-memory/docker/jiuwenswarm-ee/start.sh
 
 COPY pyproject.toml ./
 COPY jiuwen_memory ./jiuwen_memory
@@ -22,7 +22,7 @@ COPY deploy/dbs/image/constraints.txt /tmp/dbs-constraints.txt
 RUN pip install --no-cache-dir -c /tmp/dbs-constraints.txt \
     ".[agent]" anthropic "PyMySQL[rsa]" argon2-cffi
 RUN python -m pip check \
-    && python -B -c "from jiuwen_memory.common.llm.llm_impl._core_messages import Messages"
+    && python -B -c "from jiuwen_memory.common.llm.llm_impl._anthropic_messages import Messages"
 
 EXPOSE 8137
 ENTRYPOINT ["sh", "-c", "if [ -n \"$DBS_EMBEDDING_BASE_URL\" ]; then export DBS_EMBEDDER_TARGET=openai; fi; exec \"$@\"", "--"]

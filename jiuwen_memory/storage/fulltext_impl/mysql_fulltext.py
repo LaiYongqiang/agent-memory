@@ -243,7 +243,7 @@ class MySQLFulltextStore(MySQLStoreBase, FulltextStore):
     def _validate_metadata_column(self, cursor) -> None:
         table, names = self._metadata_table()
         cursor.execute(
-            "SELECT DATA_TYPE, IS_NULLABLE FROM information_schema.COLUMNS "
+            "SELECT DATA_TYPE, IS_NULLABLE, CHARACTER_SET_NAME FROM information_schema.COLUMNS "
             f"WHERE {table} AND COLUMN_NAME = 'metadata'",
             names,
         )
@@ -254,7 +254,9 @@ class MySQLFulltextStore(MySQLStoreBase, FulltextStore):
                 f"{self._dialect} fulltext metadata requires JSON NOT NULL "
                 f"(found {data_type or 'missing'}, nullable={nullable})"
             )
-        if self._dialect == "mariadb" and data_type == "longtext":
+        if self._dialect == "mariadb":
+            if row[2] != "utf8mb4":
+                raise ValidationError(f"metadata must use utf8mb4 (found {row[2]})")
             self._require_json_valid_check(cursor)
 
     def _require_json_valid_check(self, cursor) -> None:
@@ -448,9 +450,7 @@ class MySQLFulltextStore(MySQLStoreBase, FulltextStore):
         # 作为参数绑定。normalize_tokens 只输出词字符。
         expression = " ".join(q_tokens)
         where_params.append(expression)
-        columns = f"id, tokens_text, {', '.join(_SCOPE_COLUMNS)}"
-        if metadata:
-            columns += ", metadata"
+        columns = "id, tokens_text" + (", metadata" if metadata else "")
         statement = (
             f"SELECT {columns} FROM {self._bound_table_ref} WHERE {where} "
             "ORDER BY MATCH(tokens_text) AGAINST(%s IN BOOLEAN MODE) DESC, id ASC, "
@@ -477,7 +477,7 @@ class MySQLFulltextStore(MySQLStoreBase, FulltextStore):
         查询侧停用词已在 :meth:`_search` 过滤，分母计入文档中全部规范化后的 token。
         """
         wanted = set(q_tokens)
-        scored: list[tuple[float, tuple]] = []
+        scored: list[tuple[float, str, str]] = []
         for row in rows:
             tokens = str(row[1]).split()
             if not tokens:
@@ -485,22 +485,17 @@ class MySQLFulltextStore(MySQLStoreBase, FulltextStore):
             hits = sum(1 for t in tokens if t in wanted)
             if not hits:
                 continue
-            scored.append((hits / len(tokens), row))
+            scored.append((hits / len(tokens), str(row[0]), str(row[2]) if metadata else ""))
         # Stable sort retains the database order for equal application scores and IDs.
-        scored.sort(key=lambda item: (-item[0], str(item[1][0])))
+        scored.sort(key=lambda item: (-item[0], item[1]))
         return [
-            ScoredHit(
-                id=str(id_),
-                score=score,
-                scope=Scope(org=org, space=space, user=user, agent=agent, session=session),
-                metadata=json.loads(str(extra[0])) if metadata else {},
-            )
-            for score, (id_, _, org, space, user, agent, session, *extra) in scored[:top_k]
+            ScoredHit(id=id_, score=score, metadata=json.loads(payload) if metadata else {})
+            for score, id_, payload in scored[:top_k]
         ]
 
     def search(self, scope: Scope, query: TextQuery) -> list[ScoredID]:
         hits = self._search(scope, query, metadata=False)
-        return [ScoredID(id=hit.id, score=hit.score, scope=hit.scope) for hit in hits]
+        return [ScoredID(id=hit.id, score=hit.score) for hit in hits]
 
     def recall(
         self,

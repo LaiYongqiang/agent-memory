@@ -131,10 +131,10 @@ class VectorRecaller(Recaller):
                 len(result),
             )
             return result
-        # recall 路径下 直接使用命中行的 metadata，避免同 id 跨 Scope 串行。
+        # recall 路径下 metadata 已在 hits 内，records 即 hits 自身。
         if self._min_similarity > 0.0:
             hits = [h for h in hits if h.score >= self._min_similarity]
-        result = aggregate_to_units(hits, None, RecallChannel.VECTOR)
+        result = aggregate_to_units(hits, hits, RecallChannel.VECTOR)
         logger.info(
             "VectorRecaller: layer=%s scope=%s top_k=%d hits=%d units=%d",
             self._layer,

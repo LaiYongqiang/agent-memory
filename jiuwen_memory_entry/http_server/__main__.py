@@ -116,6 +116,10 @@ _MAX_BODY_BYTES = 4 * 1024 * 1024
 _READ_TIMEOUT = 30
 _SHUTDOWN_TIMEOUT = 32
 _MAX_CONCURRENT_REQUESTS = 256
+# socketserver.TCPServer defaults request_queue_size (the listen(2) backlog) to 5,
+# which is far smaller than _MAX_CONCURRENT_REQUESTS and drops SYNs at high
+# concurrency. Keep the kernel accept queue at least as deep as the worker budget.
+_LISTEN_BACKLOG = 512
 _AUTH_MODE_ENV = "JIUWEN_MEMORY_HTTP_AUTH_MODE"
 _AUTH_MODES = frozenset({"required", "dev"})
 
@@ -169,6 +173,8 @@ def _server_port(value: str) -> int:
 
 class _BoundedThreadingHTTPServer(ThreadingHTTPServer):
     """Bound worker creation while retaining stdlib server_close / worker join semantics."""
+
+    request_queue_size = _LISTEN_BACKLOG
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -363,6 +369,10 @@ class HttpServer(Server):
             self.restore_dreaming()
         except RuntimeError as exc:
             raise DreamingRestoreError(str(exc)) from exc
+
+    def request_authenticator(self, verb):
+        """Select the configured authenticator before consuming any request body."""
+        return self.authenticator
 
     def bind_request_collective(self, security, credentials, coordinates, verb, payload):
         from jiuwen_memory.api import bind_collective_context
@@ -596,6 +606,8 @@ class HttpServer(Server):
                         self.send_api_error("NotFound", request_id=request_id)
                 elif self.path.rstrip("/") == "/healthz":
                     body = {"status": "ok", "profile": srv.config.profile}
+                    if srv.api.supports_video_ingest():
+                        body["video_ingest"] = True
                     authenticator = srv.authenticator
                     if (
                         authenticator is not None
@@ -707,7 +719,7 @@ class HttpServer(Server):
                         self.send_api_error("AuthenticationError", request_id=request_id)
                         return
                     credentials, owner, write_scope, experience_space, task_memory_scope = access
-                authenticator = runtime.authenticator
+                authenticator = srv.request_authenticator(verb)
                 if agent_mcp:
                     from types import SimpleNamespace
 
@@ -1063,11 +1075,14 @@ class HttpServer(Server):
         try:
             # 同步宿主无事件循环：起 daemon 线程自持 loop 跑看门狗
             self._check_binding(host)
+            stop_requested = _cli_stop.get()
+            self.startup_stop_requested = stop_requested
             self.start()
+            if stop_requested is not None and stop_requested():
+                return
             httpd = self._open_listener(host, port)
-            stop_requested = (
-                _cli_stop.get() if isinstance(httpd, _BoundedThreadingHTTPServer) else None
-            )
+            if not isinstance(httpd, _BoundedThreadingHTTPServer):
+                stop_requested = None
             # Standalone CLI joins admitted requests before closing shared kernel resources.
             httpd.daemon_threads = stop_requested is None
             if self._http_agent_owner is not None:

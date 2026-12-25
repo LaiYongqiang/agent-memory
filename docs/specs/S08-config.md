@@ -4,8 +4,9 @@
 
 | 项 | 值 |
 |---|---|
+| 关联特性文档（文本模型） | [Anthropic Messages](../features/common/F14-anthropic-messages.md)、[网关请求头](../features/common/F15-llm-gateway-headers.md) |
 | 关联模块 | `jiuwen_memory/config/` |
-| 最近一次修订日期 | 2026-12-21 |
+| 最近一次修订日期 | 2026-12-24 |
 | 关联特性文档 | `docs/features/config/F01-config-source.md`；Storage 实例动态配置见 `docs/features/config/F02-routing-storage.md`；Schema 抽取与更新装配见 `docs/features/construction/F08-entity-schema-extension.md`；Schema TemporalEntity 检索见 `docs/features/retrieval/F08-schema-temporal-entity.md`；SDK 运行日志接管见 `docs/features/api/F09-sdk-runtime-logging.md`；[个人记忆 Portal 设计](../features/entry/F01-personal-memory-portal.md)；写入真异步与批量编排见 `docs/features/control/F10-async-write-orchestration.md`、[F04 安全能力与设计决策](../features/common/F04-security-interfaces-and-encryption.md) |
 | 关联特性补充 | [可配置的 HTTPS JSON 向量化](../features/common/F13-http-json-embedding.md) |
 
@@ -137,8 +138,13 @@ HTTP 只在安全配置声明固定个人身份，或宿主显式启用配置管
 
 ### 允许编辑的字段
 
-支持的模型实现为 echo、openai、dashscope。只对宿主确认且实际创建的具名模型开放
-以下字段，未知实现、锁定字段按只读原因显示：
+Portal 普通模型设置仅展示和提交 target、llm_model、llm_base_url、llm_api_key。
+不提供高级参数入口；温度、输出上限、超时、重试次数和思考模式仍由底层受管配置
+支持，已有保存覆盖不因页面读取而删除。页面不提交高级参数改动；切换提供方仍沿用
+底层原有参数校验和清理规则，例如不再使用 DashScope 时清除 enable_thinking 覆盖。
+
+支持的模型实现为 echo、openai、dashscope。底层受管配置只对宿主确认且实际创建的具名
+模型开放以下字段，未知实现、锁定字段通过读取接口返回只读原因：
 
 - target、llm_model、llm_base_url、llm_api_key；
 - llm_temperature、llm_max_tokens、llm_timeout、llm_max_retries；
@@ -178,6 +184,26 @@ ConfigSource／PromptRegistry 的读取规则和文档 agent_llm 内置模板使
    已访问远端服务。默认值不覆盖单次调用明确传入的 options。
 6. 刷新配置或发生冲突后，旧预览失效；草稿保留，重新比较最新值后才能提交。前端禁用
    控件不能代替后端版本、字段和权限校验。
+
+### 模型连接测试
+
+保存仍不自动探活；用户显式调用 `test_model`（HTTP `POST /v1/test_config`）测试当前
+草稿。请求为 `model`、可选的 `changes` 和 `restore`，每次调用要求与保存相同的
+`write` 授权；字段只能属于被测模型且可写，`changes` 与 `restore` 互斥，其余校验规则
+与保存一致（字段值、提供方温度、完整端点、出站地址策略与 TLS/CA）。
+
+候选覆盖在内存中合并当前保存覆盖、草稿修改与恢复项，不提交版本、不调用应用发布、
+不改变运行客户端。草稿 API Key 只在内存候选上下文中使用，不写入凭据库或配置库；
+未提交新 Key 时沿用与地址匹配的已保存或启动凭据；更换服务地址仍须同次提供完整
+网址、非空 API Key 和模型名。服务端在释放配置锁后构造临时隔离客户端并调用现有
+`health()`（OpenAI 兼容/DashScope 为一次最小 chat 请求，echo 直接成功），随后关闭
+临时客户端。试连不沿用保存或草稿中的 `llm_timeout` / `llm_max_retries`：临时客户端
+固定单次 15 秒超时、0 次重试，且单个配置服务同时最多执行 4 个探测；满额时新探测返回
+限流错误（HTTP 429），不排队占用请求线程。该时限须短于共享 Portal 的 300 秒转发期限，
+避免页面先收到超时而后端探测仍在运行。成功返回 `{"ok": true}`，探活失败返回
+`{"ok": false}`，不向上游或调用方回传异常正文、Key 或原始响应；字段、权限和请求结构
+错误沿用现有错误语义。
+连接测试不改变保存按钮及 `save_config` 的成功标准，探活成功或失败后仍可保存。
 
 ### 配置描述与结果
 
@@ -464,15 +490,18 @@ ConfigSource
   引用对应顶层命名空间的具名组件，或内联 `{target, params}`。支持相应存储能力时默认用
   `clustered` 和 `llm`。内置实现的 `params.llm` 引用具名 LLM，缺省为 `default`。
 - 文档画像通过 `globals.memory_consolidation.llm` 选择具名 LLM 或内联组件，缺省引用 `llm.default`。
-- 向量化实现 `http_json` 按批解析完整 HTTPS 地址 `embedder_base_url`、凭据 `embedder_api_key` 和按需使用的 `embedder_model`。地址改变须重新装配。用 `embedder_dim` 校验维度。自定义 CA 配置 `embedder_ssl_verify: true` 和 `embedder_ssl_ca_cert`，默认使用系统信任库。实例的 `params` 支持以下配置，示例见[可配置的 HTTPS JSON 向量化](../features/common/F13-http-json-embedding.md)。
+- 向量化实现 `http_json` 要求实例或全局配置显式声明完整 HTTPS 地址 `embedder_base_url`。装配时和每批调用前均拒绝 ConfigSource 覆盖为其他地址。允许按批解析凭据 `embedder_api_key` 和按需使用的 `embedder_model`。更换网关须更新声明地址及凭据并重新装配。用 `embedder_dim` 校验维度。自定义 CA 配置 `embedder_ssl_verify: true` 和 `embedder_ssl_ca_cert`，默认使用系统信任库。实例的 `params` 支持以下配置，示例见[可配置的 HTTPS JSON 向量化](../features/common/F13-http-json-embedding.md)。
   - `skip_tls_verify` 仅接受实例布尔值，默认 false。true 仅供受控测试，跳过证书链和主机名校验并发出警告，禁止同时设置非空 `embedder_ssl_ca_cert`。
   - `api_key_header` 默认 X-API-Key，直接发送密钥原值。`headers` 只配置非敏感的固定请求头，禁止与鉴权头及传输层保留头冲突。
-  - `body` 配置非空字符串、数值或布尔常量。`fields` 指定动态值对应的顶层键名，默认仅有 `text: text`。显式配置时 text 必填，model 和 request_id 可选，后者逐条生成 UUID。键名不可重复或覆盖常量。
+  - `request_template` 声明 JSON 请求体，默认 `{text: {$var: text}}`。对象使用字符串键，数组按顺序保留元素，常量支持字符串、有限数值、布尔值和 null。根节点深度为 0，最多向下 8 层，变量节点视为叶子。
+  - `$var` 必须单独构成一个对象。模板至少引用一次 `text`。`model` 引用本批绑定的非空模型名。`request_id` 仅在引用时逐条生成 UUID，同一请求内多处引用取相同值。装配时拒绝未知变量、无效结构及旧参数 `body`、`fields`。
   - `success` 可选，按 path 定位业务状态，与 equals 作类型和值的严格比较。`response.path` 默认空列表，表示整个响应。路径列表由对象键名和非负数组下标组成。布尔选项 decode_json_string、unwrap_single_row 默认为 false，开启时依次解析字符串中的 JSON 并解开单行向量数组。
 - 对某实现无意义的 key（如 hashing 的 `api_key`）消费方必须忽略，不得当作错误。
-- **Core 模型的证书校验**　`llm.<实例>.params.skip_tls_verify` 仅接受布尔值，默认 `false`，不继承全局同名配置。仅限受控测试设置为 `true`，须显式提供 HTTPS 地址并留空 `llm_ssl_ca_cert`。开启后跳过证书链和主机名校验，变更网关必须重新装配。仅设置 `llm_ssl_verify: false` 仍校验系统信任链。
-- **Core 模型**　`llm.<实例>.target` 选择 `agent_core`，`params.client_provider` 当前支持 `Anthropic`（默认）。复用 `llm_model`、`llm_api_key`、`llm_base_url`、`llm_timeout`、`llm_max_retries`、`llm_ssl_verify` 和 `llm_ssl_ca_cert`。模型、密钥、地址按原有具名命名空间逐次绑定。`llm_max_tokens` 默认为 4096，调用可用正整数 `max_tokens` 覆盖。详见 [F14](../features/common/F14-agent-core-llm.md)。
-- **Core 模型网关请求头**　实例参数 `params.llm_headers_env` 指向保存 JSON 字符串映射的环境变量。禁止覆盖认证或协议字段。非空附加头要求显式指定 HTTPS 地址，只允许发往绑定的网关。详见 [F15](../features/common/F15-llm-gateway-headers.md)。
+- **Anthropic 认证方式**　`llm.<实例>.params.llm_auth_mode` 可选 `sdk`（默认，沿用 SDK 认证头）或 `x_api_key`（仅发送 `X-Api-Key`）。仅从实例参数读取，与附加头独立，非法值在装配时报错。两种模式均保留 SDK 的协议版本。
+- **Anthropic 进程级请求头**　非空的 `ANTHROPIC_CUSTOM_HEADERS` 需要显式指定 HTTPS `llm_base_url`。装配后新增的头同样只能发送到装配时指定的网关。更换地址须重新装配。
+- **Anthropic 模型的证书校验**　`llm.<实例>.params.skip_tls_verify` 仅接受布尔值，默认 `false`，不继承全局同名配置。仅限受控测试设置为 `true`，须显式提供 HTTPS 地址并留空 `llm_ssl_ca_cert`。开启后跳过证书链和主机名校验，变更网关必须重新装配。仅设置 `llm_ssl_verify: false` 仍校验系统信任链。
+- **Anthropic 模型**　`llm.<实例>.target` 选择 `anthropic`，兼容预览入口 `agent_core`（仅支持 `Anthropic`）。加载 SDK 前即拒绝带空白或缺少主机名的地址，只允许 HTTPS。复用 `llm_model`、`llm_api_key`、`llm_base_url`、`llm_timeout`、`llm_max_retries`、`llm_ssl_verify` 和 `llm_ssl_ca_cert`。模型、密钥、地址按原有具名命名空间逐次绑定。`llm_max_tokens` 默认为 4096，调用可用正整数 `max_tokens` 覆盖。详见 [F14](../features/common/F14-anthropic-messages.md)。
+- **Anthropic 模型网关请求头**　实例参数 `params.llm_headers_env` 指向保存 JSON 字符串映射的环境变量。禁止覆盖认证或协议字段。非空附加头要求显式指定 HTTPS 地址，只允许发往绑定的网关。详见 [F15](../features/common/F15-llm-gateway-headers.md)。
 
 - **消费约定**：OpenAI 兼容 Embedder/LLM、API Reranker 须在每次业务调用路径解析 `model`/`api_key`/`base_url`；连接型 Store 须在取客户端路径解析连接类 key；凭证或连接串变化时重建客户端。
 - PolicyManager 键（`scope.require_space`、lifecycle 目标等）**不是** ConfigSource key。
@@ -866,7 +895,7 @@ DSN、TLS 和连接池参数沿用上述 KV 约定。按需配置 `default`（�
 [独立全文示例](../../examples/mysql-mariadb-fulltext.yml)读取 `FULLTEXT_DSN`，默认使用 MySQL。
 MariaDB 设 `FULLTEXT_TARGET=mariadb` 并使用相应的 DSN。示例显式关闭自动建表，
 需先执行 [MySQL DDL](../../scripts/mysql_fulltext_schema.sql) 或 [MariaDB DDL](../../scripts/mariadb_fulltext_schema.sql)。
-更换分词配置时的重建要求见[全文索引设计](../features/storage/F14-mysql-fulltext-backend.md)。
+更换分词配置时的重建要求见[全文索引设计](../features/storage/F15-mysql-fulltext-backend.md)。
 
 **连接预算**：`globals.storage_connection_budget`（正整数，可选）是部署级总连接上限。装配期从端口表出发、按对象身份去重并沿 `BaseStore.connection_dependencies()` 递归（分片表 / 归属存储多为包装层内联实例，端口表看不到），累加各实例 `connection_budget()` 自报的上限；分片表各持一个池，这是分片数放大连接数的直接来源。超过预算即拒绝启动，未配置时只汇总并记日志。不暴露上限的后端（ES / Milvus / Redis 客户端池）不参与累加，不能按 0 估算成"安全"。
 

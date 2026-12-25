@@ -34,9 +34,14 @@ from jiuwen_memory.api import (
 )
 from jiuwen_memory.common.llm.llm_impl import openai_llm  # noqa: F401 - egress registration
 from jiuwen_memory_entry.core.error_response import error_response
+from jiuwen_memory_entry.local import portal_imports
 from jiuwen_memory_entry.local.home import MemoryHome
 from jiuwen_memory_entry.local.hosts.registry import workbuddy_import_projects
-from jiuwen_memory_entry.local.http_agents import AgentImportBusyError, HttpAgentTarget
+from jiuwen_memory_entry.local.http_agents import (
+    AgentImportBusyError,
+    AgentImportStorageError,
+    HttpAgentTarget,
+)
 from jiuwen_memory_entry.local.install import (
     STATE_CONNECTED,
     STATE_DISCONNECTED,
@@ -45,7 +50,11 @@ from jiuwen_memory_entry.local.install import (
     _write_record,
     disconnect,
 )
-from jiuwen_memory_entry.local.locks import file_lock, private_directory
+from jiuwen_memory_entry.local.locks import (
+    file_lock,
+    initialize_private_directory,
+    private_directory,
+)
 from jiuwen_memory_entry.local.portal_agents import run_action
 from jiuwen_memory_entry.local.portal_catalog import (
     ImportSource,
@@ -61,7 +70,7 @@ from jiuwen_memory_entry.local.portal_imports import (
 )
 from jiuwen_memory_entry.local.scan import HOST_HOME_VARIABLES, ProbeResult, ScanReport
 from jiuwen_memory_entry.local.service import LocalService, _LocalAgentImportTarget
-from jiuwen_memory_entry.local.sync.grant import change_grant
+from jiuwen_memory_entry.local.sync.grant import SyncGrant, change_grant
 from jiuwen_memory_entry.local.sync.ledger import OutputRow, SourceRow, SyncLedger
 from jiuwen_memory_entry.local.sync.model import SyncReport
 from jiuwen_memory_entry.local.sync.plan import PlanChanged
@@ -70,12 +79,109 @@ from tests.unit.jiuwen_memory_entry.local.fixtures import probe_programs
 pytestmark = pytest.mark.unit
 
 
+class _PrivateImportTarget(HttpAgentTarget):
+    @property
+    def requires_private_import_storage(self) -> bool:
+        return True
+
+
+class _InterceptConnection:
+    def __init__(self, connection, error, fail):
+        self._connection = connection
+        self._error = error
+        self._fail = fail
+
+    def __enter__(self):
+        self._connection.__enter__()
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        return self._connection.__exit__(exc_type, exc, traceback)
+
+    def __getattr__(self, name):
+        return getattr(self._connection, name)
+
+    def execute(self, sql, *args, **kwargs):
+        if self._fail(sql):
+            raise self._error
+        return self._connection.execute(sql, *args, **kwargs)
+
+
+def _intercept(connection, error, fail):
+    return _InterceptConnection(connection, error, fail)
+
+
+class _CommitFailingConnection(_InterceptConnection):
+    def __init__(self, connection, error, trigger):
+        super().__init__(connection, error, lambda _sql: False)
+        self._commit_error = error
+        self._trigger = trigger
+        self._armed = False
+
+    def execute(self, sql, *args, **kwargs):
+        result = super().execute(sql, *args, **kwargs)
+        if self._trigger(sql):
+            self._armed = True
+        return result
+
+    def __exit__(self, exc_type, exc, traceback):
+        if self._armed:
+            self._connection.rollback()
+            raise self._commit_error
+        return super().__exit__(exc_type, exc, traceback)
+
+
+def _sqlite_readonly_error(path):
+    uri = path.absolute().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        try:
+            db.execute(
+                "INSERT INTO portal_import_grant VALUES ('install', 'target', '{}')"
+            )
+        except sqlite3.OperationalError as exc:
+            return exc
+    raise AssertionError("read-only database must reject the write")
+
+
+def _sqlite_cantopen_error(path):
+    uri = path.absolute().as_uri() + "?mode=rw"
+    try:
+        sqlite3.connect(uri, uri=True).close()
+    except sqlite3.OperationalError as exc:
+        return exc
+    raise AssertionError("missing database must fail to open")
+
+
+def _private_test_path(path, *, optional=False, directory=False):
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        if optional:
+            return None
+        raise PermissionDeniedError(message="test import path is missing") from None
+    expected = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)
+    if stat.S_ISLNK(info.st_mode) or not expected:
+        raise PermissionDeniedError(message="test import path is not private")
+    return path
+
+
+def _initialize_test_private_directory(path):
+    try:
+        path.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    return path
+
+
 class ImportScenario:
     """Supply controlled reader and worker results while driving the public request API."""
 
-    def __init__(self, tmp_path, monkeypatch):
+    def __init__(self, tmp_path, monkeypatch, *, private_home=False):
         self.root = str(tmp_path)
         self.home = MemoryHome(tmp_path / "service")
+        if private_home and os.name == "nt":
+            initialize_private_directory(self.home.root)
+            initialize_private_directory(self.home.data_dir)
         self.ledger_path = self.home.data_dir / "portal-import" / "local_sync.db"
         self.target = HttpAgentTarget(port=1234, owner=Scope(org="local", user="owner"))
         self.install = Installation(
@@ -102,6 +208,8 @@ class ImportScenario:
         self.apply_error = None
         self.apply_report = SyncReport()
         self.apply_scan = None
+        self.load_grant_hook = None
+        self.save_grant_hook = None
         self.target.prepare_home(self.home)
         self.register_token(self.install.install_id)
         monkeypatch.setattr(
@@ -109,8 +217,6 @@ class ImportScenario:
             "source_roots",
             lambda _target, _home, key: self.sources.get(key),
         )
-        monkeypatch.setattr(PortalAgentImports, "_load_grant", self.load_grant)
-        monkeypatch.setattr(PortalAgentImports, "_save_grant", self.save_grant)
         monkeypatch.setattr("jiuwen_memory_entry.local.portal_imports.SyncEngine", self.engine)
         monkeypatch.setattr(
             "jiuwen_memory_entry.local.portal_imports.ThreadPoolExecutor",
@@ -179,7 +285,41 @@ class ImportScenario:
     def endpoint(
         self, *, authorize=lambda *_: True, activity=None, target=None, **options,
     ):
-        imports = PortalAgentImports(
+        scenario = self
+
+        class ScenarioPortalImports(PortalAgentImports):
+            def _load_grant(self, install_id):
+                if scenario.load_grant_hook is not None:
+                    return scenario.load_grant_hook(self, install_id)
+                if self._strict_storage:
+                    return super()._load_grant(install_id)
+                return scenario.load_grant(install_id)
+
+            def _save_grant(self, install_id, grant, *, expected):
+                if scenario.save_grant_hook is not None:
+                    return scenario.save_grant_hook(
+                        self, install_id, grant, expected=expected,
+                    )
+                if self._strict_storage:
+                    return super()._save_grant(install_id, grant, expected=expected)
+                return scenario.save_grant(install_id, grant, expected=expected)
+
+            def prepare_storage_for_test(self):
+                super()._prepare_storage()
+
+            def open_db_for_test(self):
+                return super()._open_db()
+
+            def pending_grant_for_test(self, plan_id):
+                return self._plans[plan_id].grant
+
+            def has_pending_plans_for_test(self):
+                return bool(self._plans)
+
+            def target_for_test(self):
+                return self._target
+
+        imports = ScenarioPortalImports(
             self.home, target or self.target, SimpleNamespace(receipt_epoch="test"), authorize,
             memory_settings=self.settings, activity=activity, **options,
         )
@@ -200,9 +340,32 @@ class ImportScenario:
         return self.request(endpoint, "preview", source_id=options["source_id"], **fields)
 
 
-@pytest.fixture
-def scenario(tmp_path, monkeypatch):
+@pytest.fixture(name="scenario")
+def _scenario(tmp_path, monkeypatch):
     return ImportScenario(tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def private_scenario(scenario, monkeypatch):
+    monkeypatch.setattr("jiuwen_memory_entry.local.portal_imports._WINDOWS_STORAGE", True)
+    monkeypatch.setattr(
+        "jiuwen_memory_entry.local.portal_imports.initialize_private_directory",
+        _initialize_test_private_directory,
+    )
+    monkeypatch.setattr(
+        "jiuwen_memory_entry.local.portal_imports.verify_private_directory",
+        lambda path, optional=False: _private_test_path(
+            path, optional=optional, directory=True,
+        ),
+    )
+    monkeypatch.setattr(
+        "jiuwen_memory_entry.local.portal_imports.verify_private_file",
+        lambda path, optional=False: _private_test_path(path, optional=optional),
+    )
+    scenario.target = _PrivateImportTarget(
+        port=scenario.target.port, owner=scenario.target.owner,
+    )
+    return scenario
 
 
 @pytest.fixture
@@ -643,6 +806,23 @@ def test_shared_activity_runs_queued_imports_in_order(scenario, monkeypatch):
         assert order == [scenario.source_key, *queued]
 
 
+def test_shutdown_during_source_lookup_interrupts_the_import(scenario, monkeypatch):
+    with scenario.endpoint() as imports:
+        plan = scenario.preview(imports, types=["fact"])
+        job = scenario.request(imports, "apply", plan_id=plan.get("plan_id")).get("job")
+        closing_import = []
+
+        def interrupted(*_args):
+            closing_import.append(imports.prepare_close())
+            return None
+
+        monkeypatch.setattr(HttpAgentTarget, "source_roots", interrupted)
+        scenario.workers.pop(0)()
+        imports.wait_closed(closing_import.pop())
+        result = scenario.request(imports, "status", job_id=job.get("job_id"))
+        assert result.get("job").get("state") == "interrupted"
+
+
 def test_close_waits_for_running_import_and_interrupts_queued(scenario, monkeypatch):
     activity = PortalImportActivity()
     queued = scenario.add_source("hermes-wait")
@@ -896,6 +1076,709 @@ def test_import_storage_uses_a_dedicated_private_directory(scenario):
         assert mode & 0o077 == 0
 
 
+def test_shared_import_keeps_portal_import_private_without_hardening_data_dir(
+    scenario, monkeypatch,
+):
+    scenario.home.data_dir.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        os.chmod(scenario.home.data_dir, 0o755)
+
+    def reject_data_dir(path):
+        if path == scenario.home.data_dir:
+            raise PermissionDeniedError(message="shared Portal directory must be private")
+        return private_directory(path)
+
+    monkeypatch.setattr(
+        "jiuwen_memory_entry.local.portal_imports.private_directory",
+        reject_data_dir,
+    )
+    with scenario.endpoint(
+        shared_scope=Scope(org="local", space="default"),
+        readers=lambda _security: [],
+    ) as imports:
+        preview = scenario.preview(imports, types=["fact"])
+        response = scenario.request(imports, "apply", plan_id=preview["plan_id"])
+
+    assert response["job"]["job_id"] == preview["plan_id"], "shared import apply should succeed"
+    assert (scenario.home.data_dir / "local_sync.db").is_file(), "shared ledger should be created"
+    assert scenario.ledger_path.is_file(), "portal import job db should be created"
+    if os.name != "nt":
+        assert stat.S_IMODE(scenario.ledger_path.parent.stat().st_mode) & 0o077 == 0, (
+            "portal-import directory must remain private"
+        )
+        assert stat.S_IMODE(scenario.home.data_dir.stat().st_mode) & 0o077 != 0, (
+            "data_dir permissions must not be rewritten"
+        )
+
+
+def test_shared_import_still_enforces_portal_import_privacy_and_authorization(
+    scenario, monkeypatch,
+):
+    scenario.home.data_dir.mkdir(parents=True, exist_ok=True)
+    portal_dir = scenario.ledger_path.parent
+
+    def reject_portal_dir(path):
+        if path == portal_dir:
+            raise PermissionDeniedError(message="shared Portal directory must be private")
+        return private_directory(path)
+
+    monkeypatch.setattr(
+        "jiuwen_memory_entry.local.portal_imports.private_directory",
+        reject_portal_dir,
+    )
+    with scenario.endpoint(
+        shared_scope=Scope(org="local", space="default"),
+        readers=lambda _security: [],
+    ) as imports:
+        preview = scenario.preview(imports, types=["fact"])
+        with pytest.raises(PermissionDeniedError, match="private"):
+            scenario.request(imports, "apply", plan_id=preview["plan_id"])
+    assert not (scenario.home.data_dir / "local_sync.db").exists(), "ledger must not be created"
+    assert not scenario.ledger_path.exists(), "portal job db must not be created"
+
+    monkeypatch.setattr(
+        "jiuwen_memory_entry.local.portal_imports.private_directory",
+        private_directory,
+    )
+    allow_write = True
+    with scenario.endpoint(
+        authorize=lambda _security, operation: operation == "read" or allow_write,
+        shared_scope=Scope(org="local", space="default"),
+        readers=lambda _security: [],
+    ) as imports:
+        preview = scenario.preview(imports, types=["fact"])
+        allow_write = False
+        with pytest.raises(PermissionDeniedError, match="Agent import access denied"):
+            scenario.request(imports, "apply", plan_id=preview["plan_id"])
+    assert not (scenario.home.data_dir / "local_sync.db").exists(), "ledger must not be created"
+    assert not scenario.saved_grants, "grant must not be saved when write authorization fails"
+
+
+def test_preview_reports_private_storage_failure_without_scanning_or_creating(
+    private_scenario, monkeypatch,
+):
+    scenario = private_scenario
+
+    def deny(path, optional=False):
+        assert path == scenario.home.root
+        raise PermissionDeniedError(message="Local import directory ACL is not private")
+
+    monkeypatch.setattr("jiuwen_memory_entry.local.portal_imports.verify_private_directory", deny)
+    with scenario.endpoint(shared_scope=Scope(org="local", space="default")) as imports:
+        with pytest.raises(AgentImportStorageError):
+            scenario.preview(imports, types=["fact"])
+
+    assert not scenario.scans
+    assert not scenario.home.data_dir.exists()
+    status, body, _ = error_response(AgentImportStorageError())
+    assert status == 403
+    assert body["error"] == "AgentImportStorageError"
+
+
+def test_apply_rechecks_storage_before_creating_a_job(private_scenario, monkeypatch):
+    scenario = private_scenario
+    with scenario.endpoint(shared_scope=Scope(org="local", space="default")) as imports:
+        preview = scenario.preview(imports, types=["fact"])
+
+        def deny(path):
+            if path == scenario.home.data_dir:
+                raise PermissionDeniedError(
+                    message="Local import directory owner is not current user"
+                )
+            return path
+
+        monkeypatch.setattr(
+            "jiuwen_memory_entry.local.portal_imports.initialize_private_directory", deny,
+        )
+        with pytest.raises(AgentImportStorageError):
+            scenario.request(imports, "apply", plan_id=preview["plan_id"])
+
+    assert not scenario.workers
+    assert not scenario.grants
+    assert not scenario.ledger_path.exists()
+    assert not (scenario.home.data_dir / "portal-import").exists()
+
+
+def test_private_import_creates_files_then_completes(private_scenario):
+    scenario = private_scenario
+    with scenario.endpoint(shared_scope=Scope(org="local", space="default")) as imports:
+        preview = scenario.preview(imports, types=["fact"])
+        applied = scenario.request(imports, "apply", plan_id=preview["plan_id"])
+        assert applied["job"]["state"] == "queued"
+        scenario.workers.pop(0)()
+        second = scenario.preview(imports, types=["fact"])
+        scenario.request(imports, "apply", plan_id=second["plan_id"])
+        scenario.workers.pop(0)()
+        latest = imports.latest_jobs([scenario.source_key])[scenario.source_key]
+
+    assert latest["state"] == "complete"
+    with sqlite3.connect(scenario.ledger_path) as db:
+        assert db.execute(
+            "SELECT state FROM portal_import_job ORDER BY started_at",
+        ).fetchall() == [("complete",), ("complete",)]
+    with sqlite3.connect(scenario.home.data_dir / "local_sync.db") as db:
+        assert db.execute("SELECT name FROM sqlite_master WHERE name='sync_output'").fetchone()
+
+
+def test_private_database_queries_do_not_require_or_create_optional_tables(
+    private_scenario, monkeypatch,
+):
+    scenario = private_scenario
+    scenario.home.data_dir.mkdir()
+    scenario.ledger_path.parent.mkdir()
+    with sqlite3.connect(scenario.ledger_path):
+        pass
+    connect = sqlite3.connect
+    statements = []
+
+    def record_connect(*args, **kwargs):
+        connection = connect(*args, **kwargs)
+        connection.set_trace_callback(statements.append)
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", record_connect)
+    with scenario.endpoint(shared_scope=Scope(org="local", space="default")) as imports:
+        assert imports.job_snapshot([scenario.source_key]) == ({}, [])
+        options = scenario.request(imports, "options")
+        assert options["job"] is None
+        assert scenario.request(imports, "status")["job"] is None
+
+    assert statements
+    assert not any("CREATE TABLE" in sql or "INSERT INTO" in sql for sql in statements)
+    with connect(scenario.ledger_path) as db:
+        assert db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() == []
+
+
+def test_private_requests_map_actual_job_database_errors(
+    private_scenario, monkeypatch, tmp_path,
+):
+    scenario = private_scenario
+    with scenario.endpoint(shared_scope=Scope(org="local", space="default")) as imports:
+        preview = scenario.preview(imports, types=["fact"])
+        scenario.request(imports, "apply", plan_id=preview["plan_id"])
+        open_error = _sqlite_cantopen_error(tmp_path / "missing.db")
+
+        def cannot_open(*_args, **_kwargs):
+            raise open_error
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(sqlite3, "connect", cannot_open)
+            assert imports.job_snapshot([scenario.source_key]) == ({}, [])
+            options = scenario.request(imports, "options")
+            assert options["roots"] == [scenario.root]
+            assert options["job"] is None
+            with pytest.raises(AgentImportStorageError):
+                scenario.request(imports, "status")
+
+        query_error = _sqlite_readonly_error(scenario.ledger_path)
+        original_open = imports.open_db_for_test
+
+        def query_fails():
+            return _intercept(
+                original_open(), query_error,
+                lambda sql: "FROM portal_import_job" in sql,
+            )
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(imports, "_open_db", query_fails)
+            assert imports.job_snapshot([scenario.source_key]) == ({}, [])
+            options = scenario.request(imports, "options")
+            assert options["roots"] == [scenario.root]
+            assert options["job"] is None
+            with pytest.raises(AgentImportStorageError):
+                scenario.request(imports, "status")
+
+        job = scenario.request(imports, "status")["job"]
+        assert job["state"] == "queued"
+
+
+def test_private_preview_maps_ledger_query_errors(
+    private_scenario, monkeypatch, tmp_path,
+):
+    scenario = private_scenario
+    error = _sqlite_cantopen_error(tmp_path / "missing-ledger.db")
+
+    def fail_query(*_args, **_kwargs):
+        raise error
+
+    class FailingLedgerEngine:
+        def __init__(self, _api, ledger, **_options):
+            self.ledger = ledger
+
+        def run_scan(self, *_args, **_kwargs):
+            self.ledger.get_source(
+                scenario.install.install_id, scenario.root, "fact|memory|fresh", "default",
+            )
+
+    monkeypatch.setattr(SyncLedger, "get_source", fail_query)
+    monkeypatch.setattr(portal_imports, "SyncEngine", FailingLedgerEngine)
+    with scenario.endpoint(shared_scope=Scope(org="local", space="default")) as imports:
+        with pytest.raises(AgentImportStorageError) as caught:
+            scenario.preview(imports, types=["fact"])
+        assert caught.value.__cause__ is error
+        assert not imports.has_pending_plans_for_test()
+
+
+def test_private_preview_surfaces_storage_error_swallowed_by_grant_check(
+    private_scenario, monkeypatch,
+):
+    scenario = private_scenario
+    with scenario.endpoint(shared_scope=Scope(org="local", space="default")) as imports:
+        initial = scenario.preview(imports, types=["fact"])
+        scenario.request(imports, "apply", plan_id=initial["plan_id"])
+        error = _sqlite_readonly_error(scenario.ledger_path)
+        original_open = imports.open_db_for_test
+        fail = False
+
+        class GrantCheckEngine:
+            def __init__(self, _api, _ledger, **options):
+                self.grant_check = options["grant_check"]
+
+            def run_scan(self, *args, **_kwargs):
+                nonlocal fail
+                fail = True
+                try:
+                    self.grant_check(args[4])
+                except AgentImportStorageError:
+                    return SyncReport(failed=(("storage", "SyncAuthorizationChanged"),))
+                raise AssertionError("the grant check must reject unreadable storage")
+
+        def fail_grant_read():
+            connection = original_open()
+            if fail:
+                return _intercept(
+                    connection, error,
+                    lambda sql: "FROM portal_import_grant" in sql,
+                )
+            return connection
+
+        monkeypatch.setattr(imports, "_open_db", fail_grant_read)
+        monkeypatch.setattr(portal_imports, "SyncEngine", GrantCheckEngine)
+        with pytest.raises(AgentImportStorageError) as caught:
+            scenario.preview(imports, types=["fact"])
+        assert caught.value.__cause__ is error
+        assert not imports.has_pending_plans_for_test()
+
+
+def test_private_apply_rolls_back_job_when_grant_write_fails(
+    private_scenario, monkeypatch,
+):
+    scenario = private_scenario
+    with scenario.endpoint(shared_scope=Scope(org="local", space="default")) as imports:
+        preview = scenario.preview(imports, types=["fact"])
+        imports.prepare_storage_for_test()
+        error = _sqlite_readonly_error(scenario.ledger_path)
+        original_open = imports.open_db_for_test
+
+        def fail_grant_write():
+            return _intercept(
+                original_open(), error,
+                lambda sql: "INSERT INTO portal_import_grant" in sql,
+            )
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(imports, "_open_db", fail_grant_write)
+            with pytest.raises(AgentImportStorageError) as caught:
+                scenario.request(imports, "apply", plan_id=preview["plan_id"])
+            assert caught.value.__cause__ is error
+
+        with sqlite3.connect(scenario.ledger_path) as db:
+            assert db.execute("SELECT COUNT(*) FROM portal_import_job").fetchone()[0] == 0
+            assert db.execute("SELECT COUNT(*) FROM portal_import_grant").fetchone()[0] == 0
+        assert not scenario.workers
+
+        applied = scenario.request(imports, "apply", plan_id=preview["plan_id"])
+        assert applied["job"]["job_id"] == preview["plan_id"]
+        assert len(scenario.workers) == 1
+        with sqlite3.connect(scenario.ledger_path) as db:
+            assert db.execute("SELECT COUNT(*) FROM portal_import_job").fetchone()[0] == 1
+            assert db.execute("SELECT COUNT(*) FROM portal_import_grant").fetchone()[0] == 1
+
+
+def test_private_apply_maps_commit_failure_and_rolls_back(private_scenario, monkeypatch):
+    scenario = private_scenario
+    with scenario.endpoint(shared_scope=Scope(org="local", space="default")) as imports:
+        preview = scenario.preview(imports, types=["fact"])
+        imports.prepare_storage_for_test()
+        error = _sqlite_readonly_error(scenario.ledger_path)
+        original_open = imports.open_db_for_test
+        monkeypatch.setattr(
+            imports,
+            "_open_db",
+            lambda: _CommitFailingConnection(
+                original_open(), error,
+                lambda sql: "INSERT INTO portal_import_job" in sql,
+            ),
+        )
+        with pytest.raises(AgentImportStorageError) as caught:
+            scenario.request(imports, "apply", plan_id=preview["plan_id"])
+        assert caught.value.__cause__ is error
+        with sqlite3.connect(scenario.ledger_path) as db:
+            assert db.execute("SELECT COUNT(*) FROM portal_import_job").fetchone()[0] == 0
+            assert db.execute("SELECT COUNT(*) FROM portal_import_grant").fetchone()[0] == 0
+        assert not scenario.workers
+
+
+def test_private_apply_rolls_back_job_when_authorization_conflicts(private_scenario):
+    scenario = private_scenario
+    with scenario.endpoint(shared_scope=Scope(org="local", space="default")) as imports:
+        preview = scenario.preview(imports, types=["fact"])
+        imports.prepare_storage_for_test()
+        pending = imports.pending_grant_for_test(preview["plan_id"])
+        conflict = change_grant(pending, roots=("different-root",))
+        with sqlite3.connect(scenario.ledger_path) as db:
+            db.execute(
+                "INSERT INTO portal_import_grant VALUES (?, ?, ?)",
+                (
+                    scenario.source_key,
+                    imports.target_for_test(),
+                    json.dumps(conflict.as_dict()),
+                ),
+            )
+
+        with pytest.raises(ConflictError, match="authorization changed"):
+            scenario.request(imports, "apply", plan_id=preview["plan_id"])
+
+        with sqlite3.connect(scenario.ledger_path) as db:
+            assert db.execute("SELECT COUNT(*) FROM portal_import_job").fetchone()[0] == 0
+            stored = db.execute("SELECT grant FROM portal_import_grant").fetchone()[0]
+        assert SyncGrant.from_dict(json.loads(stored)) == conflict
+        assert not scenario.workers
+
+
+def test_private_apply_readback_failure_does_not_enqueue_again(
+    private_scenario, monkeypatch,
+):
+    scenario = private_scenario
+    activity = PortalImportActivity()
+    with scenario.endpoint(
+        activity=activity, shared_scope=Scope(org="local", space="default"),
+    ) as imports:
+        preview = scenario.preview(imports, types=["fact"])
+        imports.prepare_storage_for_test()
+        error = _sqlite_readonly_error(scenario.ledger_path)
+        original_open = imports.open_db_for_test
+
+        def fail_readback():
+            connection = original_open()
+            if activity.has_job(preview["plan_id"]):
+                return _intercept(
+                    connection, error,
+                    lambda sql: sql.lstrip().startswith("SELECT * FROM portal_import_job"),
+                )
+            return connection
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(imports, "_open_db", fail_readback)
+            with pytest.raises(AgentImportStorageError) as caught:
+                scenario.request(imports, "apply", plan_id=preview["plan_id"])
+            assert caught.value.__cause__ is error
+        assert len(scenario.workers) == 1
+
+        applied = scenario.request(imports, "apply", plan_id=preview["plan_id"])
+        assert applied["job"]["job_id"] == preview["plan_id"]
+        assert applied["job"]["state"] == "queued"
+        assert len(scenario.workers) == 1
+
+
+def test_private_request_keeps_busy_database_error_unchanged(
+    private_scenario, monkeypatch,
+):
+    scenario = private_scenario
+    with scenario.endpoint(shared_scope=Scope(org="local", space="default")) as imports:
+        preview = scenario.preview(imports, types=["fact"])
+        scenario.request(imports, "apply", plan_id=preview["plan_id"])
+        writer = sqlite3.connect(scenario.ledger_path, timeout=0)
+        reader = sqlite3.connect(scenario.ledger_path, timeout=0)
+        busy = None
+        try:
+            writer.execute("BEGIN EXCLUSIVE")
+            try:
+                reader.execute("SELECT * FROM portal_import_job").fetchone()
+            except sqlite3.OperationalError as exc:
+                busy = exc
+            else:
+                raise AssertionError("exclusive writer must block the reader")
+        finally:
+            reader.close()
+            writer.rollback()
+            writer.close()
+        assert busy is not None
+        original_open = imports.open_db_for_test
+        monkeypatch.setattr(
+            imports,
+            "_open_db",
+            lambda: _intercept(
+                original_open(), busy,
+                lambda sql: "FROM portal_import_job" in sql,
+            ),
+        )
+        with pytest.raises(sqlite3.OperationalError) as caught:
+            scenario.request(imports, "status")
+        assert caught.value is busy
+
+
+def test_independent_http_request_does_not_wrap_storage_errors(scenario, monkeypatch):
+    with scenario.endpoint() as imports:
+        preview = scenario.preview(imports, types=["fact"])
+        scenario.request(imports, "apply", plan_id=preview["plan_id"])
+        error = _sqlite_readonly_error(scenario.ledger_path)
+        original_open = imports.open_db_for_test
+        monkeypatch.setattr(
+            imports,
+            "_open_db",
+            lambda: _intercept(
+                original_open(), error,
+                lambda sql: "FROM portal_import_job" in sql,
+            ),
+        )
+        with pytest.raises(sqlite3.OperationalError) as caught:
+            scenario.request(imports, "status")
+        assert caught.value is error
+
+
+def test_private_storage_failure_prevents_initial_recovery_and_database_access(
+    private_scenario, monkeypatch,
+):
+    scenario = private_scenario
+    with scenario.endpoint(shared_scope=Scope(org="local", space="default")) as imports:
+        preview = scenario.preview(imports, types=["fact"])
+        scenario.request(imports, "apply", plan_id=preview["plan_id"])
+    assert scenario.ledger_path.is_file()
+    connect = sqlite3.connect
+    with connect(scenario.ledger_path) as db:
+        before = db.execute("SELECT id, state FROM portal_import_job").fetchall()
+
+    def deny(path, optional=False):
+        if path == scenario.ledger_path:
+            raise PermissionDeniedError(message="test import database is not private")
+        return _private_test_path(path, optional=optional)
+
+    def disconnected(*_args, **_kwargs):
+        raise AssertionError("storage must be verified before SQLite is opened")
+
+    monkeypatch.setattr(
+        "jiuwen_memory_entry.local.portal_imports.verify_private_file", deny,
+    )
+    monkeypatch.setattr(sqlite3, "connect", disconnected)
+    activity = PortalImportActivity()
+    imports = PortalAgentImports(
+        scenario.home, scenario.target, SimpleNamespace(receipt_epoch="test"),
+        lambda *_: True, activity=activity,
+        shared_scope=Scope(org="local", space="default"),
+    )
+    try:
+        assert imports.job_snapshot([scenario.source_key]) == ({}, [])
+        assert imports.request({
+            "action": "options", "source_key": scenario.source_key,
+        }, None, None)["job"] is None
+        with pytest.raises(AgentImportStorageError):
+            imports.request({
+                "action": "status", "source_key": scenario.source_key,
+            }, None, None)
+    finally:
+        monkeypatch.setattr(sqlite3, "connect", connect)
+        monkeypatch.setattr(
+            "jiuwen_memory_entry.local.portal_imports.verify_private_file",
+            lambda path, optional=False: _private_test_path(path, optional=optional),
+        )
+    assert imports.job_snapshot([scenario.source_key]) == ({}, [])
+    with pytest.raises(AgentImportStorageError):
+        imports.request({"action": "status", "source_key": scenario.source_key}, None, None)
+    imports.close()
+    imports = PortalAgentImports(
+        scenario.home, scenario.target, SimpleNamespace(receipt_epoch="test"),
+        lambda *_: True, activity=activity,
+        shared_scope=Scope(org="local", space="default"),
+    )
+    recovered = imports.job_snapshot([scenario.source_key])[0][scenario.source_key]
+    assert recovered["state"] == "interrupted"
+    with sqlite3.connect(scenario.ledger_path) as db:
+        assert db.execute(
+            "SELECT id, state FROM portal_import_job",
+        ).fetchall() == [(before[0][0], "interrupted")]
+    imports.close()
+
+
+def test_private_import_rejects_parent_before_creating_child(private_scenario, monkeypatch):
+    scenario = private_scenario
+    with scenario.endpoint(shared_scope=Scope(org="local", space="default")) as imports:
+        preview = scenario.preview(imports, types=["fact"])
+        original = portal_imports.verify_private_directory
+
+        def deny_data(path, *, optional=False):
+            if path == scenario.home.data_dir:
+                raise PermissionDeniedError(message="unsafe parent")
+            return original(path, optional=optional)
+
+        monkeypatch.setattr(
+            "jiuwen_memory_entry.local.portal_imports.verify_private_directory", deny_data,
+        )
+        with pytest.raises(AgentImportStorageError):
+            scenario.request(imports, "apply", plan_id=preview["plan_id"])
+    assert not scenario.ledger_path.parent.exists()
+    assert not scenario.workers
+
+
+def test_private_import_created_ledger_is_initialized_before_recheck(private_scenario, monkeypatch):
+    scenario = private_scenario
+    shared_db = scenario.home.data_dir / "local_sync.db"
+    original = portal_imports.verify_private_file
+    deny = False
+
+    def verify(path, *, optional=False):
+        if deny and path == shared_db and path.is_file():
+            raise PermissionDeniedError(message="simulated post-create failure")
+        return original(path, optional=optional)
+
+    monkeypatch.setattr("jiuwen_memory_entry.local.portal_imports.verify_private_file", verify)
+    with scenario.endpoint(shared_scope=Scope(org="local", space="default")) as imports:
+        preview = scenario.preview(imports, types=["fact"])
+        deny = True
+        with pytest.raises(AgentImportStorageError):
+            scenario.request(imports, "apply", plan_id=preview["plan_id"])
+        deny = False
+        assert scenario.preview(imports, types=["fact"])["plan_id"]
+    with sqlite3.connect(shared_db) as db:
+        assert db.execute(
+            "SELECT name FROM sqlite_master WHERE name='sync_ledger'"
+        ).fetchone()
+    assert not scenario.ledger_path.exists()
+    assert not scenario.saved_grants
+    assert not scenario.workers
+
+
+def test_private_job_is_interrupted_when_start_fails(private_scenario, monkeypatch):
+    scenario = private_scenario
+    with scenario.endpoint(shared_scope=Scope(org="local", space="default")) as imports:
+        preview = scenario.preview(imports, types=["fact"])
+        job = scenario.request(imports, "apply", plan_id=preview["plan_id"])["job"]
+
+        def fail_before_running(_job_id):
+            current = scenario.request(imports, "status", job_id=job["job_id"])["job"]
+            assert current["state"] == "queued"
+            assert current["queue_position"] == 1
+            raise PermissionDeniedError(message="simulated failure")
+
+        monkeypatch.setattr(imports, "_mark_job_running", fail_before_running)
+        scenario.workers.pop(0)()
+        result = scenario.request(imports, "status", job_id=job["job_id"])["job"]
+        assert result["state"] == "interrupted"
+        assert result["queue_position"] is None
+
+
+def test_private_worker_database_denied_recovers_only_after_restart(private_scenario, monkeypatch):
+    scenario = private_scenario
+    with scenario.endpoint(shared_scope=Scope(org="local", space="default")) as imports:
+        preview = scenario.preview(imports, types=["fact"])
+        job_id = scenario.request(imports, "apply", plan_id=preview["plan_id"])["job"]["job_id"]
+        original = portal_imports.verify_private_file
+        denied = True
+
+        def verify(path, *, optional=False):
+            if denied and path == scenario.ledger_path:
+                raise PermissionDeniedError(message="job database unavailable")
+            return original(path, optional=optional)
+
+        monkeypatch.setattr(portal_imports, "verify_private_file", verify)
+        scenario.workers.pop(0)()
+        denied = False
+        with pytest.raises(AgentImportStorageError):
+            scenario.request(imports, "status", job_id=job_id)
+        with sqlite3.connect(scenario.ledger_path) as db:
+            assert db.execute(
+                "SELECT state FROM portal_import_job WHERE id=?", (job_id,),
+            ).fetchone() == ("queued",)
+
+    with scenario.endpoint(shared_scope=Scope(org="local", space="default")) as reopened:
+        job = scenario.request(reopened, "status", job_id=job_id)["job"]
+        assert job["state"] == "interrupted"
+        assert job["queue_position"] is None
+    assert not scenario.workers
+
+
+def test_private_readonly_job_database_does_not_look_queued(private_scenario, monkeypatch):
+    scenario = private_scenario
+    with scenario.endpoint(shared_scope=Scope(org="local", space="default")) as imports:
+        preview = scenario.preview(imports, types=["fact"])
+        job_id = scenario.request(imports, "apply", plan_id=preview["plan_id"])["job"]["job_id"]
+
+        def readonly(*_args):
+            raise sqlite3.OperationalError("attempt to write a readonly database")
+
+        # Exercise SQLite's actual error code rather than manufacturing an exception.
+        def fail_write(*_args):
+            with sqlite3.connect(f"file:{scenario.ledger_path}?mode=ro", uri=True) as db:
+                db.execute("UPDATE portal_import_job SET state='running'")
+
+        monkeypatch.setattr(imports, "_mark_job_running", readonly)
+        monkeypatch.setattr(imports, "_save_result", fail_write)
+        scenario.workers.pop(0)()
+        with pytest.raises(AgentImportStorageError):
+            scenario.request(imports, "status", job_id=job_id)
+
+
+def test_private_job_query_does_not_access_shared_ledger(private_scenario, monkeypatch):
+    scenario = private_scenario
+    shared_db = scenario.home.data_dir / "local_sync.db"
+    with scenario.endpoint(shared_scope=Scope(org="local", space="default")) as imports:
+        preview = scenario.preview(imports, types=["fact"])
+        job = scenario.request(imports, "apply", plan_id=preview["plan_id"])["job"]
+        original = portal_imports.verify_private_file
+
+        def deny_ledger(path, *, optional=False):
+            if path == shared_db:
+                raise PermissionDeniedError(message="shared ledger unavailable")
+            return original(path, optional=optional)
+
+        monkeypatch.setattr(
+            "jiuwen_memory_entry.local.portal_imports.verify_private_file", deny_ledger,
+        )
+        assert scenario.request(imports, "status", job_id=job["job_id"])["job"]["state"] == "queued"
+        with pytest.raises(AgentImportStorageError):
+            scenario.preview(imports, types=["fact"])
+
+
+def test_independent_http_import_keeps_original_storage_handling(scenario, monkeypatch):
+    monkeypatch.setattr("jiuwen_memory_entry.local.portal_imports._WINDOWS_STORAGE", True)
+
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("independent HTTP Portal must keep its original storage path")
+
+    monkeypatch.setattr(
+        "jiuwen_memory_entry.local.portal_imports.verify_private_directory", unexpected,
+    )
+    with scenario.endpoint() as imports:
+        preview = scenario.preview(imports, types=["fact"])
+        scenario.request(imports, "apply", plan_id=preview["plan_id"])
+
+    assert scenario.workers
+
+
+def test_private_import_does_not_scan_unrelated_lock(private_scenario):
+    scenario = private_scenario
+    scenario.home.data_dir.mkdir(mode=0o700)
+    source_dir = scenario.home.data_dir / "source-sync"
+    source_dir.mkdir(mode=0o700)
+    (source_dir / "other-source.lock").symlink_to("missing-target")
+    with scenario.endpoint(shared_scope=Scope(org="local", space="default")) as imports:
+        preview = scenario.preview(imports, types=["fact"])
+        scenario.request(imports, "apply", plan_id=preview["plan_id"])
+        scenario.workers.pop(0)()
+        latest = imports.latest_jobs([scenario.source_key])[scenario.source_key]
+
+    assert latest["state"] == "complete"
+
+
+def test_only_local_import_target_requests_private_windows_storage(scenario):
+    target = _LocalAgentImportTarget(
+        scope=Scope(org="local", user="owner"), token_db="tokens.db",
+        target_install_id="jiuwenswarm-install",
+    )
+    assert target.requires_private_import_storage
+    assert not scenario.target.requires_private_import_storage
+
+
 def test_import_checks_target_authorization_independently_of_source_token(scenario):
     active = True
     with scenario.endpoint(authorize=lambda *_: active) as imports:
@@ -967,7 +1850,8 @@ def test_local_target_revalidates_binding_on_each_check(tmp_path, invalidate):
     assert not validator.installation_active(home, approved)
 
 
-def test_cached_import_manager_uses_current_operator_and_writes_as_target(scenario, monkeypatch):
+def test_cached_import_manager_uses_current_operator_and_writes_as_target(tmp_path, monkeypatch):
+    scenario = ImportScenario(tmp_path, monkeypatch, private_home=True)
     home = scenario.home
     _prepare_shared_home(home)
     token_db = home.data_dir / "tokens.db"
@@ -1100,7 +1984,8 @@ def test_local_import_uses_saved_operator_homes_for_stable_sources(tmp_path, mon
         facts = options(codex_key)
         assert facts["roots"] == [str(codex)] and "fact" in facts["types"]
         shared = options(dsh_key)
-        assert shared["roots"] == [str(dsh)] and shared["types"] == ["session_turn"]
+        assert shared["roots"] == [os.path.normcase(str(dsh))]
+        assert shared["types"] == ["session_turn"]
 
         with closing(LocalTokenStore(str(token_db))) as store:
             store.revoke("web")
@@ -1139,10 +2024,102 @@ def test_dsh_sources_use_one_key_per_root_regardless_of_connections(scenario):
         cards = client_cards(scan_snapshot(live), installs)
         assert [c["import_target"] for c in cards if c["host"] == "dsh"] == [key, key]
         assert all(c["history_importable"] for c in cards if c["host"] == "dsh")
-    source = ImportSource(key, "dsh", (root,), ("session_turn",))
+    source = ImportSource(key, "dsh", (os.path.normcase(root),), ("session_turn",))
     assert import_sources(key, live) == source
     assert import_sources(key, ScanReport([second], [], [])) == source
     assert import_sources(key, ScanReport([], [], [])) is None
+
+
+def test_suspected_history_does_not_expose_or_resolve_import(scenario):
+    result = ProbeResult(
+        "hermes",
+        {"config_root": scenario.root, "profile": "default"},
+        (scenario.root,),
+        (scenario.root,),
+        ("fact",),
+        "suspected",
+        blocker="client_not_installed",
+    )
+    report = ScanReport([result], [], [])
+    key = import_target(InstanceRef("hermes", scenario.root, profile="default"))
+
+    card = next(
+        card for card in client_cards(scan_snapshot(report), [])
+        if card["host"] == "hermes"
+    )
+
+    assert not card["history_importable"]
+    assert import_sources(key, report) is None
+
+
+def test_duplicate_import_sources_hide_entry_and_are_rejected(scenario):
+    first = ProbeResult(
+        "hermes",
+        {"config_root": scenario.root, "profile": "default"},
+        (scenario.root,),
+        (scenario.root,),
+        ("fact",),
+        "found",
+    )
+    report = ScanReport([first, replace(first)], [], [])
+    key = import_target(InstanceRef("hermes", scenario.root, profile="default"))
+
+    card = next(
+        card for card in client_cards(scan_snapshot(report), [])
+        if card["host"] == "hermes"
+    )
+
+    assert not card["history_importable"]
+    assert import_sources(key, report) is None
+
+
+def test_legacy_snapshot_without_state_keeps_unique_import_entry(scenario):
+    instance = {"config_root": scenario.root, "profile": "default"}
+    entry = {"host": "hermes", "instance": instance, "importable": True}
+    legacy = {"at": 1, "instances": [entry]}
+
+    cards = client_cards(legacy, [])
+    card = next(item for item in cards if item["host"] == "hermes")
+
+    assert card["history_importable"]
+    duplicate = {"at": 2, "instances": [entry, {**entry, "state": "found"}]}
+    duplicate_cards = client_cards(duplicate, [])
+    assert len([item for item in duplicate_cards if item["host"] == "hermes"]) == 1
+    assert not next(
+        item for item in duplicate_cards if item["host"] == "hermes"
+    )["history_importable"]
+    for state in ("suspected", None, "unknown"):
+        explicit = {"at": 3, "instances": [{**entry, "state": state}]}
+        card = next(item for item in client_cards(explicit, []) if item["host"] == "hermes")
+        assert not card["history_importable"]
+
+
+def test_dsh_not_ready_profile_shares_a_unique_found_history_source(scenario):
+    root = scenario.root
+    found = ProbeResult(
+        "dsh",
+        {"config_root": root, "profile": "desktop"},
+        (root,),
+        (root,),
+        ("session_turn",),
+        "found",
+    )
+    suspect = replace(
+        found,
+        instance={"config_root": root, "profile": "web"},
+        state="suspected",
+        blocker="client_not_installed",
+    )
+    report = ScanReport([found, suspect], [], [])
+    key = import_target(InstanceRef("dsh", root, profile="web"))
+
+    cards = [card for card in client_cards(scan_snapshot(report), []) if card["host"] == "dsh"]
+
+    assert len(cards) == 2
+    assert all(card["history_importable"] for card in cards)
+    assert import_sources(key, report) == ImportSource(
+        key, "dsh", (os.path.normcase(root),), ("session_turn",),
+    )
 
 
 def test_dsh_import_normalizes_probe_roots_before_key_comparison(tmp_path):
@@ -1280,8 +2257,8 @@ def test_slow_dsh_probe_allows_other_targets_and_serializes_commit(
         saved.append(grant)
         grants[key] = grant
 
-    monkeypatch.setattr(PortalAgentImports, "_load_grant", load_grant)
-    monkeypatch.setattr(PortalAgentImports, "_save_grant", save_grant)
+    scenario.load_grant_hook = load_grant
+    scenario.save_grant_hook = save_grant
     entered = Event()
     release = Event()
     target = replace(scenario.target, target_install_id="other")
@@ -1367,9 +2344,7 @@ def test_import_rejects_stale_source_and_expired_plan(scenario, monkeypatch):
     assert not scenario.saved_grants and not scenario.workers and not scenario.ledger_path.exists()
 
 
-def test_apply_keeps_concurrent_install_change_when_grant_save_conflicts(
-    scenario, monkeypatch,
-):
+def test_apply_keeps_concurrent_install_change_when_grant_save_conflicts(scenario):
     path = scenario.home.installs_dir / scenario.install.install_id / "install.json"
     changed = replace(scenario.install, project="changed-by-another-operation")
     changed_payload = json.dumps(asdict(changed))
@@ -1378,7 +2353,7 @@ def test_apply_keeps_concurrent_install_change_when_grant_save_conflicts(
         path.write_text(changed_payload, encoding="utf-8")
         raise ConflictError(message="Agent import authorization changed")
 
-    monkeypatch.setattr(PortalAgentImports, "_save_grant", save_grant)
+    scenario.save_grant_hook = save_grant
     with scenario.endpoint() as imports:
         preview = scenario.preview(imports, types=["fact"])
         with pytest.raises(ConflictError, match="authorization changed"):

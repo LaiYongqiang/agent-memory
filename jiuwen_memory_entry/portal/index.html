@@ -297,7 +297,7 @@ ul.portrait-object-list li::before {
     #metric-all .metric-value { font-size:34px; }
     #metric-all .metric-label { color:inherit; }
     .overview-emblem { width:64px; height:64px; flex:none; align-self:center; object-fit:contain; }
-    .activity-panel { position:relative; min-width:0; border:1px solid #e4e4e7; border-radius:12px; background:var(--surface); overflow:visible; }
+    .activity-panel { position:relative; min-width:0; --activity-day-count:1; border:1px solid #e4e4e7; border-radius:12px; background:var(--surface); overflow:visible; }
     .activity-header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px 18px; padding:12px 18px; border-bottom:1px solid #eef1f5; background:var(--activity-bar-bg); border-radius:11px 11px 0 0; }
     .activity-metrics { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px 18px; min-width:0; }
     .activity-total-readout { font-size:15px; font-weight:600; color:var(--color-text-primary); letter-spacing:-.01em; }
@@ -309,13 +309,14 @@ ul.portrait-object-list li::before {
     .activity-stage { padding:16px 18px 8px; }
     .activity-canvas { display:grid; grid-template-columns:34px minmax(0,1fr); gap:8px 10px; align-items:stretch; }
     .activity-yaxis { display:flex; flex-direction:column; justify-content:space-between; padding:2px 0 24px; text-align:right; font-size:11px; line-height:1; color:#7b8696; font-variant-numeric:tabular-nums; user-select:none; }
-    .activity-scroll { min-width:0; overflow-x:auto; scrollbar-width:thin; padding-bottom:2px; }
-    .activity-plot-wrap { position:relative; min-width:100%; padding-inline:2px; }
+    .activity-scroll { min-width:0; overflow-x:auto; scrollbar-width:thin; scrollbar-color:#a8b5c8 #eef1f5; padding-bottom:2px; }
+    .activity-plot-wrap { position:relative; min-width:max(100%, calc(var(--activity-day-count) * (var(--bar-min) + var(--bar-gap)) - var(--bar-gap) + 4px)); padding-inline:2px; }
     .activity-gridlines { position:absolute; inset:0 0 24px 0; display:flex; flex-direction:column; justify-content:space-between; pointer-events:none; }
     .activity-gridlines span { display:block; height:1px; background:#edf1f6; }
     .activity-gridlines span:last-child { background:#d8e1ec; }
-    .activity-bars { position:relative; z-index:1; display:flex; align-items:flex-end; height:142px; padding-top:4px; gap:var(--bar-gap,2px); }
-    .activity-bar { position:relative; flex:1 1 0; min-width:var(--bar-min,4px); height:100%; min-height:0; padding:0; border:0; border-radius:0; background:transparent; display:flex; align-items:flex-end; justify-content:center; cursor:pointer; }
+    .activity-bars,.activity-xaxis { display:grid; grid-template-columns:repeat(var(--activity-day-count),minmax(var(--bar-min),1fr)); column-gap:var(--bar-gap); }
+    .activity-bars { position:relative; z-index:1; align-items:end; height:142px; padding-top:4px; }
+    .activity-bar { position:relative; min-width:0; height:100%; min-height:0; padding:0; border:0; border-radius:0; background:transparent; display:flex; align-items:flex-end; justify-content:center; cursor:pointer; }
     .activity-bar:hover,.activity-bar:focus-visible { background:#f0f5fc; outline:none; }
     .activity-bar:focus-visible::before { content:''; position:absolute; inset:0; border:1.5px solid var(--activity-focus); border-radius:3px; pointer-events:none; }
     .activity-bar.selected { background:#eaf2fe; }
@@ -329,12 +330,15 @@ ul.portrait-object-list li::before {
     .activity-bar:hover .activity-stem,.activity-bar.selected .activity-stem { filter:brightness(.88); }
     .activity-bar.heat-0:hover .activity-stem,.activity-bar.heat-0.selected .activity-stem { background:#b9c8dc; height:4px; }
     .activity-xaxis { position:relative; height:24px; margin-top:4px; font-size:11px; color:#7b8696; font-variant-numeric:tabular-nums; user-select:none; }
-    .activity-tick { position:absolute; top:4px; transform:translateX(-50%); white-space:nowrap; }
-    .activity-tick.edge-start { transform:none; }
-    .activity-tick.edge-end { transform:translateX(-100%); }
-    .activity-panel[data-range="365"] .activity-plot-wrap { min-width:max(100%, 730px); --bar-gap:0px; --bar-min:2px; --bar-max:3px; }
-    .activity-panel[data-range="90"] .activity-plot-wrap { min-width:max(100%, 540px); --bar-gap:2px; --bar-min:4px; --bar-max:10px; }
-    .activity-panel[data-range="30"] .activity-plot-wrap { min-width:100%; --bar-gap:4px; --bar-min:6px; --bar-max:18px; }
+    .activity-tick { position:absolute; top:4px; left:50%; transform:translateX(-50%); white-space:nowrap; }
+    .activity-tick.edge-start { left:0; transform:none; }
+    .activity-tick.edge-end { left:auto; right:0; transform:none; }
+    .activity-tick.month-tick { position:relative; left:auto; transform:none; align-self:start; min-width:0; text-align:center; overflow:hidden; container:activity-month-tick / inline-size; }
+    .activity-tick.month-tick:last-child { overflow:visible; }
+    @container activity-month-tick (max-width:27px) { .activity-tick.month-tick:not(:last-child) > span { visibility:hidden; } .activity-tick.month-tick:last-child > span { position:absolute; right:0; top:0; } }
+    .activity-panel[data-range="365"] .activity-plot-wrap { --bar-gap:0px; --bar-min:3px; --bar-max:3px; }
+    .activity-panel[data-range="90"] .activity-plot-wrap { --bar-gap:2px; --bar-min:4px; --bar-max:10px; }
+    .activity-panel[data-range="30"] .activity-plot-wrap { --bar-gap:4px; --bar-min:6px; --bar-max:18px; }
     .activity-tooltip { position:absolute; z-index:4; padding:7px 11px; border:1px solid #d9e2ee; border-radius:8px; background:var(--surface); box-shadow:0 6px 18px #14243e1f; pointer-events:none; font-size:12px; line-height:1.45; white-space:nowrap; }
     .activity-tooltip::after { content:''; position:absolute; top:-5px; left:calc(var(--tip-arrow,50%) - 4px); width:8px; height:8px; transform:rotate(45deg); background:var(--surface); border-left:1px solid #d9e2ee; border-top:1px solid #d9e2ee; }
     .activity-tooltip.above::after { top:auto; bottom:-5px; border-left:0; border-top:0; border-right:1px solid #d9e2ee; border-bottom:1px solid #d9e2ee; }
@@ -384,12 +388,6 @@ ul.portrait-object-list li::before {
     .settings-group-heading { margin-bottom:16px; gap:10px; }
     .settings-group-heading h2 { font-size:16px; overflow-wrap:anywhere; }
     .settings-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px 20px; }
-    .settings-advanced { margin-top:14px; }
-    .settings-advanced > summary { display:flex; align-items:center; gap:8px; padding:4px 0; list-style:none; color:var(--color-text-primary); font-size:13px; font-weight:600; }
-    .settings-advanced > summary::-webkit-details-marker { display:none; }
-    .settings-advanced > summary::after { content:""; width:6px; height:6px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(45deg) translate(-1px,-1px); }
-    .settings-advanced[open] > summary::after { transform:rotate(225deg) translate(-1px,-1px); }
-    .settings-advanced .settings-fields { grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; }
     .setting-field { min-width:0; }
     .setting-field-heading { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 8px; align-items:baseline; margin-bottom:6px; }
     .setting-field-heading label { display:flex; flex-wrap:wrap; gap:4px 8px; align-items:baseline; margin:0; color:inherit; font-size:13px; }
@@ -400,18 +398,14 @@ ul.portrait-object-list li::before {
     .setting-field input[list]::-webkit-calendar-picker-indicator { opacity:1; cursor:pointer; }
     .field-state { color:#397346; font-size:11px; }
     .field-state.draft { color:#82500d; }
-    .setting-stepper { display:flex; min-height:30px; border:1px solid #c8c8c8; border-radius:6px; background:var(--surface); }
-    .setting-stepper:focus-within { border-color:var(--accent); }
-    .setting-stepper input { min-height:28px; border:0; border-radius:0; text-align:center; appearance:textfield; }
-    .setting-stepper input::-webkit-inner-spin-button,.setting-stepper input::-webkit-outer-spin-button { appearance:none; }
-    .setting-stepper button { flex:none; width:32px; min-height:28px; padding:0; border:0; background:transparent; color:#666; font-size:17px; }
-    .setting-stepper button:first-child { border-right:1px solid #eee; border-radius:5px 0 0 5px; }
-    .setting-stepper button:last-child { border-left:1px solid #eee; border-radius:0 5px 5px 0; }
-    .setting-stepper button:not(:disabled):hover { background:#f2f2f2; color:var(--color-text-primary); }
     .settings-status { align-items:baseline; }
     .settings-status:has(#configuration-state:not(:empty),#apply-settings:not([hidden])) { margin-top:20px; }
     .config-state { color:var(--muted); font-size:12px; }
     .config-state[data-state="pending"],.config-state[data-state="error"] { color:#8b4b0f; }
+    .settings-test { gap:10px; margin-top:12px; align-items:center; }
+    .test-status { color:var(--muted); font-size:12px; }
+    .test-status[data-state="success"] { color:#397346; }
+    .test-status[data-state="failure"],.test-status[data-state="error"] { color:#b03028; }
     .settings-unavailable { color:var(--muted); line-height:1.8; }
     .settings-bar { display:flex; justify-content:space-between; flex-wrap:wrap; align-items:center; gap:12px; position:sticky; bottom:0; z-index:2; margin-top:20px; padding:12px 0; background:var(--surface); border-top:1px solid #eee; }
     .settings-bar strong { font-size:13px; }
@@ -433,8 +427,6 @@ ul.portrait-object-list li::before {
     #memory-dialog .dialog-header { border-bottom:0; padding-bottom:14px; }
     #memory-dialog .dialog-body { padding-top:0; padding-bottom:0; }
     #memory-dialog .dialog-footer { padding-top:14px; }
-    #add-fields { display:grid; gap:14px; margin-bottom:14px; }
-    #add-fields input { padding:5px 10px; }
     .memory-editor-field { display:grid; border:1px solid #c8c8c8; border-radius:6px; }
     .memory-editor-field:focus-within { border-color:#626262; }
     .memory-editor-field textarea { min-height:108px; border:0; outline:0; }
@@ -478,8 +470,7 @@ ul.portrait-object-list li::before {
     .reading-switch button { font-size:11px; min-height:26px; padding:3px 9px; }
     .reading-switch button[aria-pressed=true] { background:#f0f0f0; }
     @media(max-width:760px) { .app-shell { display:block; } .module-sidebar { position:static; height:auto; padding:14px 16px 10px; border-right:0; border-bottom:1px solid var(--line); } .brand { padding:0 0 12px; } .brand strong { font-size:15px; } nav { display:flex; gap:4px; overflow-x:auto; } nav button { width:auto; flex:0 0 auto; justify-content:center; padding:8px 4px; font-size:12px; min-height:34px; } nav button svg { display:none; } h1 { font-size:22px; } .page-heading { gap:12px; margin-bottom:24px; } .page-heading p { max-width:230px; font-size:12px; } .memory-list.grid-view { grid-template-columns:1fr; } .memory-row { padding:14px; } .memory-title { font-size:13px; } .memory-preview { font-size:12px; } .list-tools { gap:6px; flex-wrap:wrap; } .pager { flex-wrap:wrap; gap:10px; } .pager .page-size-group { order:3; width:100%; } .batch-bar { gap:6px; } .batch-bar strong { flex-basis:100%; } .dialog-header,.dialog-body { padding:20px; } .dialog-footer { padding:16px 20px; } .detail-pane { padding:20px; } .mapping th,.mapping td { padding:9px 4px; } }
-    @container (max-width:680px) { .settings-advanced .settings-fields { grid-template-columns:repeat(2,minmax(0,1fr)); } }
-    @container (max-width:480px) { .settings-fields,.settings-advanced .settings-fields { grid-template-columns:1fr; } }
+    @container (max-width:480px) { .settings-fields { grid-template-columns:1fr; } }
     @media(max-width:600px) { .settings-instance { width:100%; } }
     @media(max-width:760px) {
       .memory-heading-actions { gap:6px; flex-wrap:wrap; justify-content:flex-end; }
@@ -569,11 +560,12 @@ ul.portrait-object-list li::before {
     .agent-import-task { display:flex; flex-wrap:wrap; gap:2px 12px; }
     .agent-btn { min-height:30px; padding:4px 12px; font-size:13px; border-radius:6px; white-space:nowrap; }
     .agent-btn.quiet.danger:not(:disabled):hover { background:#fff0ee; border-color:#f1d0cb; }
-    .agent-issue,.agent-verified,.agent-note { grid-column:1/-1; margin:6px 0 0 38px; font-size:12px; line-height:1.6; }
+    .agent-issue,.agent-verified,.agent-note,.agent-cleanup-command { grid-column:1/-1; margin:6px 0 0 38px; font-size:12px; line-height:1.6; }
     .agent-issue { color:var(--red); }
     .agent-verified { color:#1a8a3d; display:flex; align-items:center; gap:5px; }
     .agent-verified::before { content:"✓"; font-weight:700; }
     .agent-note { color:var(--muted); }
+    .agent-cleanup-command { white-space:pre-wrap; overflow-wrap:anywhere; }
     .agent-consent-meta { margin-top:12px; padding:10px 12px; border-radius:8px; background:var(--raised); font-size:12px; line-height:1.65; color:var(--muted); overflow-wrap:anywhere; }
     .agent-consent-meta:empty { display:none; }
     .agent-import-types { display:grid; gap:12px; }
@@ -697,7 +689,6 @@ ul.portrait-object-list li::before {
     <div class="memory-heading-actions">
       <button id="refresh" class="quiet toolbar-action" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 13a9 9 0 1 0-6 7m6-12v5h-5"/></svg><span data-i18n="refreshOverview">刷新</span></button>
       <button id="run-dreaming" class="pill-button" type="button" hidden data-i18n="dreamingRun">闲时整理</button>
-      <button id="open-add" class="emphasis pill-button" type="button" data-i18n="addMemory">新增记忆</button>
     </div>
   </div>
   <div id="dreaming-controls" class="dreaming-controls" hidden>
@@ -776,7 +767,7 @@ ul.portrait-object-list li::before {
           </div>
         </div>
       </div>
-      <div id="batch-bar" class="batch-bar" role="region" aria-label="所选记忆操作" hidden data-i18n-label="selectedMemoryActions"><strong id="batch-count"></strong><button id="copy-selected" type="button" data-i18n="copySelected">复制所选</button><button id="export-selected" type="button" data-i18n="exportMarkdown">导出 Markdown</button><button id="export-json" type="button" data-i18n="exportJson">导出 JSON</button><button id="forget-selected" type="button" class="danger" data-i18n="forgetSelected">遗忘所选</button><button id="clear-selection" type="button" class="quiet" data-i18n="clearSelection">取消选择</button></div>
+      <div id="batch-bar" class="batch-bar" role="region" aria-label="所选记忆操作" hidden data-i18n-label="selectedMemoryActions"><strong id="batch-count"></strong><button id="copy-selected" type="button" data-i18n="copySelected">复制所选</button><button id="export-selected" type="button" data-i18n="exportMarkdown">导出 Markdown</button><button id="export-with-source" type="button" data-i18n="exportWithSource">导出带来源的 Markdown</button><button id="export-json" type="button" data-i18n="exportJson">导出 JSON</button><button id="forget-selected" type="button" class="danger" data-i18n="forgetSelected">遗忘所选</button><button id="clear-selection" type="button" class="quiet" data-i18n="clearSelection">取消选择</button></div>
       <div id="memory-list" class="memory-list" aria-label="记忆列表" data-i18n-label="memoryList"></div>
       <div id="memory-pager" class="pager" hidden>
         <div class="row page-size-group"><label for="page-size" style="margin:0" data-i18n="perPage">每页</label><select id="page-size"><option value="20" data-i18n="pageSize20">20 条</option><option value="50" data-i18n="pageSize50">50 条</option><option value="100" data-i18n="pageSize100">100 条</option></select></div>
@@ -808,6 +799,11 @@ ul.portrait-object-list li::before {
       <button id="agent-retry" type="button" class="quiet toolbar-action" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 13a9 9 0 1 0-6 7m6-12v5h-5"/></svg><span data-i18n="refreshOverview">刷新</span></button>
     </div>
   </div>
+  <div id="agent-swarm-pending" class="agent-issue" hidden>
+    <span id="agent-swarm-message" role="status"></span>
+    <span id="agent-swarm-options"></span>
+    <button id="agent-swarm-retry" class="quiet" type="button" data-i18n="agentSwarmRetry">重试</button>
+  </div>
   <div id="agent-cards" class="agent-list"></div>
 </section>
 <section id="settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
@@ -833,15 +829,11 @@ ul.portrait-object-list li::before {
     <div class="row"><button id="discard-drafts" class="pill-button" type="button" data-i18n="discardChanges">放弃更改</button><button id="preview" class="emphasis pill-button" type="button" data-i18n="previewChanges">预览更改</button></div>
   </div>
     </section></main></div></div><dialog id="memory-dialog" aria-labelledby="memory-dialog-title" aria-describedby="memory-dialog-description">
-  <div class="dialog-header"><div><h2 id="memory-dialog-title" data-i18n="addMemory">新增记忆</h2><p id="memory-dialog-description" class="muted" data-i18n="addMemoryDescription">写下希望 Agent 记住的内容</p></div><button id="close-memory-dialog" class="quiet" type="button" aria-label="关闭记忆编辑窗口" data-i18n-label="closeMemoryEditor">×</button></div>
-  <form id="add-form">
+  <div class="dialog-header"><div><h2 id="memory-dialog-title" data-i18n="correctMemory">纠正记忆</h2><p id="memory-dialog-description" class="muted" data-i18n="correctionDescription">编辑后将先预览修改内容</p></div><button id="close-memory-dialog" class="quiet" type="button" aria-label="关闭记忆编辑窗口" data-i18n-label="closeMemoryEditor">×</button></div>
+  <form id="correction-form">
     <div class="dialog-body">
-      <div id="memory-dialog-tip" class="dialog-tip" data-i18n="addMemoryTip">记忆会保存到当前用户的个人范围，来源标记为 portal。</div>
+      <div id="memory-dialog-tip" class="dialog-tip" data-i18n="correctionTip"></div>
       <div id="memory-editor">
-        <div id="add-fields">
-          <div><label for="new-memory-agent">Agent</label><input id="new-memory-agent" list="add-agent-options" maxlength="128" placeholder="留空保存为个人记忆" data-i18n-placeholder="newMemoryAgentPlaceholder"><datalist id="add-agent-options"></datalist></div>
-          <div><label for="new-memory-project" data-i18n="optionalProject">项目（选填）</label><input id="new-memory-project" list="add-project-options" maxlength="128" placeholder="留空表示无指定项目" data-i18n-placeholder="newMemoryProjectPlaceholder"><datalist id="add-project-options"></datalist></div>
-        </div>
         <label for="new-memory" data-i18n="memoryContent">记忆内容</label>
         <div class="memory-editor-field">
           <textarea id="new-memory" required placeholder="例如：讨论方案时先给结论，再说明理由与取舍。" maxlength="50000" data-i18n-placeholder="newMemoryPlaceholder"></textarea>
@@ -854,19 +846,32 @@ ul.portrait-object-list li::before {
     <div class="dialog-footer">
       <button id="cancel-memory-dialog" class="pill-button" type="button" data-i18n="cancel">取消</button>
       <button id="memory-back" class="pill-button" type="button" hidden data-i18n="backToEdit">返回编辑</button>
-      <button id="submit-memory" class="emphasis pill-button" type="submit" data-i18n="saveMemory">保存记忆</button>
+      <button id="submit-memory" class="emphasis pill-button" type="submit" data-i18n="previewCorrection">预览纠正</button>
     </div>
   </form>
 </dialog>
 <dialog id="agent-consent-dialog" aria-labelledby="agent-consent-title" aria-describedby="agent-consent-copy agent-workbuddy-authorization">
   <div class="dialog-header"><h2 id="agent-consent-title"></h2><button id="close-agent-consent" class="quiet" type="button" aria-label="关闭" data-i18n-label="closeDialog">×</button></div>
-  <div class="dialog-body"><p id="agent-consent-copy" class="muted"></p><p id="agent-workbuddy-authorization" class="agent-consent-meta" hidden></p><p id="agent-destination" class="agent-consent-meta"></p></div>
+  <div class="dialog-body">
+    <p id="agent-consent-copy" class="muted"></p>
+    <p id="agent-workbuddy-authorization" class="agent-consent-meta" hidden></p>
+    <p id="agent-destination" class="agent-consent-meta"></p>
+    <label id="agent-swarm-consent" hidden>
+      <input id="agent-swarm-restore" type="checkbox">
+      <span data-i18n="agentSwarmConsent">下次启动 Swarm 时自动恢复此客户端的接入</span>
+    </label>
+  </div>
   <div class="dialog-footer"><button id="agent-cancel-enable" class="pill-button" type="button" data-i18n="cancel">取消</button><button id="agent-confirm-enable" class="emphasis pill-button" type="button"></button></div>
 </dialog>
 <dialog id="agent-disconnect-dialog" aria-labelledby="agent-disconnect-title" aria-describedby="agent-disconnect-copy">
   <div class="dialog-header"><h2 id="agent-disconnect-title"></h2><button id="close-agent-disconnect" class="quiet" type="button" aria-label="关闭" data-i18n-label="closeDialog">×</button></div>
   <div class="dialog-body"><p id="agent-disconnect-copy" class="muted" data-i18n="agentDisconnectCopy">将清理这次接入写入的配置，并保留你修改过的条目。自动扫描会跳过此实例，直到你重新接入。</p></div>
   <div class="dialog-footer"><button id="agent-cancel-disconnect" class="pill-button" type="button" data-i18n="cancel">取消</button><button id="agent-confirm-disconnect" class="pill-button danger" type="button" data-i18n="agentConfirmDisconnect">确认断开</button></div>
+</dialog>
+<dialog id="agent-replace-dialog" aria-labelledby="agent-replace-title" aria-describedby="agent-replace-copy agent-replace-entries">
+  <div class="dialog-header"><h2 id="agent-replace-title"></h2><button id="close-agent-replace" class="quiet" type="button" aria-label="关闭" data-i18n-label="closeDialog">×</button></div>
+  <div class="dialog-body"><p id="agent-replace-copy" class="muted"></p><p id="agent-replace-entries" class="agent-consent-meta"></p></div>
+  <div class="dialog-footer"><button id="agent-cancel-replace" class="pill-button" type="button" data-i18n="cancel">取消</button><button id="agent-confirm-replace" class="emphasis pill-button" type="button" data-i18n="agentConfirmReplace">替换并接入</button></div>
 </dialog>
 <dialog id="agent-import-dialog" aria-labelledby="agent-import-title">
   <div class="dialog-header"><h2 id="agent-import-title"></h2><button id="close-agent-import" class="quiet" type="button" aria-label="关闭" data-i18n-label="closeDialog">×</button></div>
@@ -909,7 +914,7 @@ ul.portrait-object-list li::before {
 <dialog id="memory-guide" aria-labelledby="memory-guide-title">
   <div class="dialog-header"><h2 id="memory-guide-title" data-i18n="memoryGuide">使用指南</h2><button id="close-memory-guide" class="quiet" type="button" aria-label="关闭" data-i18n-label="closeMemoryGuide">×</button></div>
   <ul class="dialog-body memory-guide-list">
-    <li data-i18n="memoryGuideSearch"></li><li data-i18n="memoryGuideManage"></li><li data-i18n="memoryGuideAdd"></li>
+    <li data-i18n="memoryGuideSearch"></li><li data-i18n="memoryGuideManage"></li>
   </ul>
 </dialog>
 <dialog id="dreaming-change-dialog" class="detail-drawer" aria-labelledby="dreaming-change-title">
@@ -1007,6 +1012,14 @@ const messages = {
   agentUnsupported: ["当前记忆实例不支持 Agent 接入。", "This memory instance does not support Agent connections."],
   agentConnectTitle: [name => `将 ${name} 接入当前记忆实例？`, name => `Connect ${name} to this memory instance?`],
   agentConnectCopy: ["接入后，该客户端可以读写当前实例的记忆。自动接入仍由你单独开启。", "This client can read and write memories in this instance. You can enable automatic connections separately."],
+  agentSwarmExit: ["退出 Swarm 时只还原本次新增或恢复的接入，保留原有配置。部分客户端重新接入后需要重启。", "Exiting Swarm restores settings only for clients connected or resumed during this run. Existing configurations are preserved. Some clients need to restart after reconnection."],
+  agentSwarmConsent: ["下次由 Swarm 启动记忆服务时，自动恢复此客户端的接入", "Reconnect this client the next time Swarm starts the memory service"],
+  agentRestoreNotSaved: ["客户端已接入，但自动恢复设置未保存。请在接入卡片上重新设置。", "Connected, but the automatic reconnection setting was not saved. Try setting it again on the client card."],
+  agentSwarmOn: ["开启自动恢复", "Enable reconnection"],
+  agentSwarmOff: ["取消自动恢复", "Disable reconnection"],
+  agentSwarmCleanup: ["配置还原未完成，请检查配置是否被修改或占用。", "Settings could not be restored. Check for changes or locked files."],
+  agentSwarmFailed: ["接入尚未恢复，请检查客户端、项目权限和配置。", "Reconnection is pending. Check the client, project access and settings."],
+  agentSwarmRetry: ["重试", "Retry"],
   agentWorkBuddyAuthorization: ["首次接入 WorkBuddy 时，还需在 WorkBuddy 客户端 → 连接器管理页 → 右上角「自定义连接器」中授权并启用 Jiuwen Memory。若未完成授权，WorkBuddy 会拦截记忆工具，对话无法自动加载或写入记忆。", "After connecting WorkBuddy, open WorkBuddy → Connector Management → Custom Connector (top right) and authorize and enable Jiuwen Memory. WorkBuddy blocks the memory tools until authorization, so conversations cannot load or write memories yet."],
   agentDestination: [home => `接入目标为本机记忆服务（${home}）。`, home => `Clients will connect to the local memory service at ${home}.`],
   agentSetup: [(home, docs) => `首次接入将使用默认配置在 ${home} 创建本机记忆服务，客户端的记忆文档将保存在 ${docs}。`, (home, docs) => `First-time setup will create the local memory service with its default settings at ${home}. Clients will store their memory documents in ${docs}.`],
@@ -1019,9 +1032,12 @@ const messages = {
   agentCommunity: ["WorkBuddy 社区版", "WorkBuddy Community"],
   agentPending: ["待扫描", "Awaiting scan"],
   agentMissing: ["未发现", "Not found"],
+  agentNotReady: ["待就绪", "Not ready"],
+  agentClientNotInstalled: [host => `${host} 未找到可验证的安装。请确认客户端已安装后重新扫描。`, host => `${host} has no verifiable installation. Confirm the client is installed, then scan again.`],
+  agentClientNotInitialized: [host => `${host} 已安装但尚未完成初始化。请先打开一次客户端，再重新扫描。`, host => `${host} is installed but has not finished setup. Open it once, then scan again.`],
   agentAvailable: ["可接入", "Available"],
   agentConnected: ["已接入", "Connected"],
-  agentModifiedSkillKept: ["已接入 Hermes，保留了本地修改的技能。", "Connected to Hermes; your modified skill was preserved."],
+  agentNotConnectedHere: ["未接入此服务", "Not connected to this service"],
   agentUnverified: ["待验证", "Needs verification"],
   agentCheckFailed: ["接入异常", "Connection failed"],
   agentVerify: ["验证连接", "Verify connection"],
@@ -1031,6 +1047,7 @@ const messages = {
   agentHostNotFound: ["当前未发现此客户端，可能已卸载。现有接入配置仍保留；如需清理，请点击“断开接入”。", "This client was not found and may have been uninstalled. Its connection settings are still saved; click Disconnect to remove them."],
   agentRetryConnect: ["重试接入", "Retry connection"],
   agentDisconnected: ["已断开", "Disconnected"],
+  agentCleanupPending: ["待清理", "Cleanup pending"],
   agentConnect: ["接入", "Connect"],
   agentReconnect: ["重新接入", "Reconnect"],
   agentSharedInstall: ["多个客户端配置共用这条旧接入记录。此配置无法单独断开。", "Multiple profiles share this installation. This profile cannot be disconnected individually."],
@@ -1038,6 +1055,11 @@ const messages = {
   agentDisconnectTitle: [name => `断开 ${name} 的接入？`, name => `Disconnect ${name}?`],
   agentDisconnectCopy: ["将清理这次接入写入的配置，并保留你修改过的条目。自动扫描会跳过此实例，直到你重新接入。", "Remove the settings written for this installation and keep entries you have edited. Automatic scans will skip this instance until you reconnect it."],
   agentConfirmDisconnect: ["确认断开", "Confirm disconnect"],
+  agentReplaceTitle: [name => `替换 ${name} 的现有接入？`, name => `Replace the existing ${name} connection?`],
+  agentReplaceCopy: [name => `${name} 已有 Jiuwen Memory 接入配置。确认后，${name} 将改用当前记忆服务，列表中的配置会被替换或移除。旧服务的记忆数据不受影响。`, name => `${name} already has Jiuwen Memory settings. Confirm to switch to this memory service and replace or remove the listed settings. The previous service keeps its memories.`],
+  agentReplaceEntries: [entries => `将处理：${entries}`, entries => `Will handle: ${entries}`],
+  agentReplacementRequired: ["检测到旧接入配置，请确认是否替换后继续接入。", "An existing Jiuwen Memory connection requires confirmation before it is replaced."],
+  agentConfirmReplace: ["替换并接入", "Replace and connect"],
   agentImport: ["导入历史记忆", "Import history"],
   agentImportTitle: [name => "导入 " + name + " 的历史记忆", name => "Import history from " + name],
   agentImportDestination: ["导入到当前记忆库。原客户端文件保留。", "Import into the current memory library. Source files are kept."],
@@ -1068,6 +1090,10 @@ const messages = {
   agentImportReviewPending: ["部分条目的写入结果无法确认。为避免重复写入，重新导入时会跳过这些条目。", "Some write results could not be confirmed. Re-import skips these entries to avoid duplicate writes."],
   agentImportChanged: ["来源、授权或数据去向已变化，请重新预览。", "The source, permission, or data destinations changed. Preview again."],
   agentImportFailed: ["暂时无法完成导入，请重新预览后重试。", "Could not finish the import. Preview again to retry."],
+  agentImportStorage: [
+    "请检查 Windows 本地导入目录、SQLite 数据库及其附属文件的权限，并确认这些路径是普通目录或文件且不是链接；修正后重试，若仍提示存储异常，请重启 Local 服务后再试。",
+    "Check the permissions of the Windows local import directories and the SQLite database and its sidecar files, and make sure those paths are regular directories or files without links. Then try again; if the storage error persists, restart the Local service and try again.",
+  ],
   agentImportOptionsFailed: ["暂时无法读取导入选项。", "Import options are temporarily unavailable."],
   agentImportReloadOptions: ["重新加载选项", "Reload import options"],
   agentImportRunning: ["正在导入", "Importing"],
@@ -1105,7 +1131,14 @@ const messages = {
   agentImportNoProjects: ["没有匹配的项目", "No matching projects"],
   agentImportChooseSource: ["请选择用户记忆或至少一个项目。", "Select user memories or at least one project."],
   agentImportSharedTarget: [(org, space) => `目标共享空间：${org} / ${space}`, (org, space) => `Shared destination: ${org} / ${space}`],
-  agentImportSharedReaders: [names => `当前可读成员：${names}`, names => `Current readers: ${names}`],
+  agentImportSharedReaders: [
+    (...names) => `当前可读成员：${names.join('、')}`,
+    (...names) => `Current readers: ${names.join(', ')}`,
+  ],
+  agentImportReaderInstances: [
+    (name, count) => `${name}（${count} 个实例）`,
+    (name, count) => `${name} (${count} instances)`,
+  ],
   agentImportSharedNoReaders: ["当前可读成员：暂无已登记成员", "Current readers: no registered members"],
   agentImportEgress: [destinations => "导入时可能将数据发送到：" + destinations, destinations => "Import may send data to: " + destinations],
   agentImportTruncated: [n => `有 ${n} 处来源内容因读取限制未导入。`, n => `${n} source locations hit read limits and were omitted.`],
@@ -1124,6 +1157,8 @@ const messages = {
   agentUnavailable: ["暂时无法读取接入状态，请刷新重试。", "Connection status is temporarily unavailable. Refresh to try again."],
   agentChanged: ["客户端状态已变化，请按最新列表重试。", "The client’s status changed. Try again using the updated list."],
   agentKept: ["已断开。已由用户修改的配置项予以保留。", "Disconnected. Settings you edited were preserved."],
+  agentCleanupIncomplete: ["已断开，部分插件或配置仍需清理。请查看客户端卡片。", "Disconnected. Some plugins or settings still need cleanup. Check the client card."],
+  agentCleanupRetry: ["排查后在本机终端运行以下命令重试。Windows 请使用 PowerShell。", "To retry cleanup, run this command in a local terminal. Use PowerShell on Windows."],
   agentFailed: ["操作未完成，请查看客户端状态后重试。", "The operation did not complete. Check the client status and try again."],
   agentConnectFailed: [host => `${host} 接入未完成。`, host => `Could not connect ${host}.`],
   agentScanStateFailed: [host => `${host} 已接入，但扫描状态未能恢复。请检查扫描配置的写入权限后重试。`, host => `${host} is connected, but its scan state could not be restored. Check write permission for the scan configuration and try again.`],
@@ -1133,10 +1168,10 @@ const messages = {
   agentMcpMissing: [host => `${host} 的接入环境缺少 Python 包 mcp。请在客户端配置指定的 Python 环境中更新 JiuwenMemory 后重试。`, host => `The Python environment configured for ${host} is missing the mcp package. Update JiuwenMemory in that environment and try again.`],
   agentVerifierMissing: [host => `验证 ${host} 所用的本机服务环境缺少 Python 包 mcp。请更新该环境中的 JiuwenMemory 后重试。`, host => `The local service verifying ${host} is missing the mcp package. Update JiuwenMemory in the service environment and try again.`],
   agentBridgeStart: [host => `${host} 配置中的 Python 解释器无法启动记忆工具。请检查解释器路径后重试。`, host => `The Python interpreter configured for ${host} could not start the memory tools. Check the interpreter path and try again.`],
-  agentBridgeService: [host => `验证 ${host} 时无法启动本机记忆服务。请检查服务状态后重试。`, host => `The local memory service could not start while verifying ${host}. Check the service and try again.`],
+  agentBridgeService: [host => `验证 ${host} 时无法连接本机记忆服务。请先启动服务，再重试。`, host => `The local memory service is unavailable. Start it before verifying ${host} again.`],
   agentBridgeTimeout: [host => `${host} 的记忆工具未在规定时间内响应，请重试。`, host => `The memory tools for ${host} timed out. Try again.`],
   agentBridgeHandshake: [host => `${host} 的记忆工具未能完成初始化或返回读写工具。请检查接入环境后重试。`, host => `The memory tools for ${host} could not initialize or list the read and write tools. Check the client environment and try again.`],
-  agentHostConflict: [host => `${host} 的同名配置已存在或已被修改。请核对后重新接入。`, host => `An entry with the same name already exists or was edited in ${host}. Check it before reconnecting.`],
+  agentHostConflict: [host => `${host} 的同名配置已存在或已被修改。请核对配置后，在此 Portal 重新发起接入。`, host => `An entry with the same name already exists or was edited in ${host}. Check the settings, then try connecting again from this Portal.`],
   agentLegacyHostConflict: [host => `${host} 的旧版记忆配置未记录服务目录，无法确认归属。请先备份配置并核对原服务记录；仅在确认旧连接已废弃且属于当前服务后，补充 JIUWEN_MEMORY_HOME 和解释器绝对路径再重新接入。请保留其他服务的连接和记忆数据。`, host => `The legacy memory entry in ${host} has no service directory, so its ownership cannot be verified. Back up the configuration and check the original service records. Only if this abandoned entry belongs to the current service, add its absolute JIUWEN_MEMORY_HOME and interpreter path, then reconnect. Keep other services' connections and memory data.`],
   agentConflict: [(host, ids) => `${host} 有多条接入记录或保留了未清理的配置（${ids}）。请核对并清理冲突记录后再接入。`, (host, ids) => `${host} has conflicting installations or retained configuration (${ids}). Review and remove the conflicting records before connecting.`],
   agentWorkerTimeout: ['操作超时。请重新扫描，查看各客户端的当前状态。', 'The operation timed out. Scan again to check each client’s current state.'],
@@ -1267,7 +1302,6 @@ const messages = {
   noTeamMemories: ["暂无符合条件的团队记忆", "No matching team memories"],
   noExperienceMemories: ["暂无符合条件的经验记忆", "No matching experience memories"],
   noTopicMatchesHint: ["试试调整搜索条件或记忆状态。", "Try a different search term or memory status."],
-  addMemory: ["新增记忆", "Add Memory"],
   searchMethod: ["查找方式", "Search method"],
   textSearch: ["文字搜索", "Search by Text"],
   semanticSearch: ["语意搜索", "Search by Meaning"],
@@ -1304,6 +1338,8 @@ const messages = {
   selectedMemoryActions: ["所选记忆操作", "Actions for selected memories"],
   copySelected: ["复制所选", "Copy Selected"],
   exportMarkdown: ["导出 Markdown", "Export Markdown"],
+  sourceApp: ["来源应用", "Source App"],
+  exportWithSource: ["导出带来源的 Markdown", "Export Markdown with Sources"],
   exportJson: ["导出 JSON", "Export JSON"],
   forgetSelected: ["遗忘所选", "Forget Selected"],
   clearSelection: ["取消选择", "Clear Selection"],
@@ -1314,6 +1350,7 @@ const messages = {
   pageSize100: ["100 条", "100"],
   previousPage: ["上一页", "Previous"],
   nextPage: ["下一页", "Next"],
+  pageSummary: [(page, pages) => `第 ${page} / ${pages} 页`, (page, pages) => `Page ${page} of ${pages}`],
   // Settings
   modelSettingsHint: ["查看保存记忆时使用的模型配置详情。", "View the models and settings used when saving memories."],
   settingsInstance: ["配置实例", "Configuration Instance"],
@@ -1324,17 +1361,11 @@ const messages = {
   saveAndApply: ["确认保存并应用", "Save and Apply"],
   retryApplySettings: ["重试应用已保存配置", "Retry Applying Saved Settings"],
   // Memory editor and confirmation
-  addMemoryDescription: ["写下希望 Agent 记住的内容", "Write down what you want the Agent to remember."],
   closeMemoryEditor: ["关闭记忆编辑窗口", "Close memory editor"],
-  addMemoryTip: ["记忆会保存到当前用户的个人范围，来源标记为 portal。", "The memory will be saved to your personal scope and tagged with portal as its source."],
-  newMemoryAgentPlaceholder: ["留空保存为个人记忆", "Leave blank for a personal memory"],
-  optionalProject: ["项目（选填）", "Project (optional)"],
-  newMemoryProjectPlaceholder: ["留空表示无指定项目", "Leave blank for no project"],
   memoryContent: ["记忆内容", "Memory Content"],
   newMemoryPlaceholder: ["例如：讨论方案时先给结论，再说明理由与取舍。", "For example, share the conclusion first, then explain the reasoning and trade-offs."],
   cancel: ["取消", "Cancel"],
   backToEdit: ["返回编辑", "Back to Editing"],
-  saveMemory: ["保存记忆", "Save Memory"],
   forgetMemoryQuestion: ["遗忘这条记忆？", "Forget this memory?"],
   forgetMemoryHint: ["遗忘后将退出有效记忆和默认检索", "Forgotten memories leave the active list and default search."],
   closeForgetDialog: ["关闭遗忘确认窗口", "Close the forget confirmation"],
@@ -1420,12 +1451,11 @@ const messages = {
   noSearchMatches: ["没有找到相关记忆", "No relevant memories found"],
   noFilteredMemories: ["暂无记忆", "No memories yet"],
   noSearchMatchesHint: ["试试调整问题或切换来源。", "Try rephrasing the question or changing the source."],
-  noFilteredMemoriesHint: ["调整筛选条件，或添加一条记忆。", "Adjust the filters or add a memory."],
+  noFilteredMemoriesHint: ["试试调整筛选条件。", "Try adjusting the filters."],
   memoryGuide: ["使用指南", "User Guide"],
   closeMemoryGuide: ["关闭使用指南", "Close User Guide"],
   memoryGuideSearch: ["使用文字搜索查找正文或标签。全部记忆还可按语意搜索有效记忆。", "Search memory text and tags by keyword, or use semantic search in All Memories to find active memories."],
   memoryGuideManage: ["在筛选中缩小范围，点击记忆查看详情。有效记忆支持纠正和遗忘。", "Narrow the list with filters and open a memory to see its details. Active memories can be corrected or forgotten."],
-  memoryGuideAdd: ["点击「新增记忆」保存内容。项目选填，宿主已绑定 Agent 时使用该 Agent。", "Choose Add Memory to save content. Projects are optional, and a host-bound Agent is used when present."],
   selectRecord: [title => `选择 ${title}`, title => `Select ${title}`],
   viewRecord: [title => `查看 ${title}`, title => `View ${title}`],
   memory: ["记忆", "Memory"],
@@ -1475,10 +1505,6 @@ const messages = {
   overviewLoadFailed: ["数据读取失败，请刷新重试。", "Could not load the data. Refresh and try again."],
 
   // Memory editor, mutations, and semantic search
-  lockedAgentScope: ["将写入宿主指定的 Agent 范围。", "This memory will use the Agent scope set by the host."],
-  chooseAgentScope: ["选择或填写 Agent；留空会保存为个人记忆。", "Select or enter an Agent. Leave it blank to save a personal memory."],
-  writeLocationLoading: ["正在读取写入位置…", "Reading the write scope…"],
-  writeLocationError: [error => `无法读取写入位置：${error}`, error => `Could not read the write scope: ${error}`],
   correctMemory: ["纠正记忆", "Correct Memory"],
   correctionDescription: ["创建新的正确版本，旧版本保留为历史", "Create a corrected version and keep the previous version in history."],
   correctionTip: ["只修改正文，保留原来源。确认后原记录将退出有效记忆，纠正历史可在状态筛选中查看。", "Editing the text keeps the original source. On confirmation, the previous record moves to Correction History in the status filter."],
@@ -1495,8 +1521,6 @@ const messages = {
   confirmCorrection: ["确认纠正", "Confirm Correction"],
   savingMemory: ["正在保存…", "Saving…"],
   correctionSaved: ["已创建纠正版本；旧版本可在状态筛选中查看。", "Corrected version created. Use the status filter to view the previous version."],
-  noMemoryProduced: ["未产生可保存的记忆，请检查内容或服务状态。", "No memory was created. Check the content or the service status."],
-  memoriesSaved: [count => `已保存 ${count}。`, count => `Saved ${count}.`],
   saveMemoryError: [error => `保存失败，内容已保留：${error}`, error => `Could not save the memory. Your text was kept. ${error}`],
   forgetProgress: [(current, total) => `正在遗忘 ${current}/${total}…`, (current, total) => `Forgetting ${current}/${total}…`],
   forgetFailureLine: [(title, error) => `${title}：${error}`, (title, error) => `${title}: ${error}`],
@@ -1522,11 +1546,6 @@ const messages = {
   modelProvider: ["模型提供方", "Model Provider"],
   modelName: ["模型名称", "Model Name"],
   modelUrl: ["服务地址", "Service URL"],
-  temperature: ["温度", "Temperature"],
-  maxTokens: ["最大输出 Token", "Max Output Tokens"],
-  requestTimeout: ["请求超时（秒）", "Request Timeout (seconds)"],
-  maxRetries: ["失败重试次数", "Max Retries"],
-  thinkingMode: ["思考模式", "Thinking Mode"],
   instanceDraftCount: [n => `当前实例有 ${n} 项更改尚未保存`, n => `${n} unsaved ${n === 1 ? 'change' : 'changes'} in this instance`],
   noInstanceDrafts: ["当前实例没有待保存的更改", "No unsaved changes in this instance"],
   draftCount: [n => `${n} 项更改尚未保存`, n => `${n} unsaved ${n === 1 ? 'change' : 'changes'}`],
@@ -1553,12 +1572,14 @@ const messages = {
   endpointHint: ["当前值只显示协议、域名和端口。修改时请填写完整网址。换服务时请同时填写对应的 API Key 和模型名。", "The displayed URL shows the scheme, hostname, and port. Enter the full URL to edit it. When changing services, also enter the corresponding API key and model name."],
   reassemblyHint: ["此项需要重新装配；请按宿主原启动方式重新加载。", "Restart the host using its usual startup method to apply this setting."],
   restoreStartup: ["恢复启动值", "Restore Startup Value"],
-  decreaseSetting: [name => `减少${name}`, name => `Decrease ${name}`],
-  increaseSetting: [name => `增加${name}`, name => `Increase ${name}`],
+  testConnection: ["测试连接", "Test Connection"],
+  testingConnection: ["正在测试连接…", "Testing connection…"],
+  connectionSuccess: ["连接成功", "Connection successful"],
+  connectionFailure: ["连接失败，请检查服务地址、API Key 和模型名称。", "Connection failed. Check the service URL, API key, and model name."],
+  connectionTestError: [error => `测试失败：${error}`, error => `Connection test failed: ${error}`],
   notSet: ["未设置", "Not set"],
   defaultModel: ["主模型", "Default Model"],
   namedModel: ["具名模型", "Named Model"],
-  advancedParameters: ["高级参数", "Advanced Parameters"],
   settingsUnavailableHint: ["当前实例使用启动配置。若需在运行时修改，请由宿主启用模型配置管理。", "This instance uses its startup settings. The host can enable model configuration to allow changes at runtime."],
   settingsUnavailable: ["当前实例未启用可写配置", "Model settings are read-only in this instance"],
   unknown: ["未知", "Unknown"],
@@ -1569,7 +1590,6 @@ const messages = {
   instanceUnavailable: ["配置实例已不可用，请刷新配置或选择其他实例。", "This instance is unavailable. Refresh the settings or choose another instance."],
   settingsLoadFailed: ["无法读取设置", "Could not read settings"],
   settingsLoadError: [error => `无法读取设置：${error}`, error => `Could not read settings: ${error}`],
-  invalidNumber: [field => `${field}需要有效数字`, field => `Enter a valid number for ${field}`],
   credentialReplacement: [field => `${field}: 替换凭据（不显示原文）`, field => `${field}: Replace credential (value hidden)`],
   fieldChange: [(field, model, before, after) => `${field} · ${model}: ${before} → ${after}`, (field, model, before, after) => `${field} · ${model}: ${before} → ${after}`],
   restoreCredential: ["恢复启动凭据", "Restore startup credential"],
@@ -1680,15 +1700,23 @@ function portalError(message, status, code) {
   return error;
 }
 const errorText = error => error.localizedMessage ?? error.message;
-const notice = (text, error=false) => { setText($('notice'),text); $('notice').classList.toggle('error',error); };
-let offset=0,total=0,snapshot=null,version=null,fields=[],drafts=new Map(),restores=new Set();
+let noticeTimer;
+const notice = (text, error=false) => {
+  clearTimeout(noticeTimer);
+  setText($('notice'),text);
+  $('notice').classList.toggle('error',error);
+  if(text)noticeTimer=setTimeout(()=>notice(''),10000);
+};
+let offset=0,total=0,snapshot=null,memoryPage=0,version=null,fields=[],drafts=new Map(),restores=new Set();
 let preview=null,saving=false,settingsLoaded=false,settingControls=[],configAvailable=false,settingsRequest=0;
 let sharedPortal=false,settingsInstance=null,settingsLoading=false,settingsNeedApply=false;
+let modelTestEpoch=0,modelTestControls=new Map();
+const modelTestStates=new Map(),modelTestSequences=new Map();
 const instanceDrafts=new Map();
 let videoModelSettingsAvailable=false;
 let memoryRequest=0,detailRequest={memories:0,search:0},rows={memories:[],search:[]};
 let memoryActionRequest=0;
-let filterTimer,searchRequest=0,hasSearched=false,activeTab='overview',editorMode='add',editorItem=null,editorPreview=false,mutationBusy=false;
+let filterTimer,searchRequest=0,hasSearched=false,activeTab='overview',editorItem=null,editorPreview=false,mutationBusy=false;
 let memoryView='memories',searchMode='text';
 let pageSize=20, batchBusy=false, memoryLoading=false, overviewRequest=0;
 const checked=new Set();
@@ -1725,7 +1753,7 @@ const contentLabels=new Map([
 ]);
 const directoryDestinations={projects:'project',teams:'team',groups:'group',agents:'agent'};
 let experienceBound=false;
-let portalSession, addContext, sessionExpired=false, addContextReady=false, addAgentLocked=false, addContextRequest=0;
+let portalSession, sessionExpired=false;
 const sessionExpiredMessage=msg('sessionExpired');
 function expireSession(){
   sessionExpired=true;
@@ -1783,7 +1811,6 @@ async function request(action,payload={}) {
     }
     throw portalError(message,response.status,data.error);
   }
-  if(action==='list'&&data.add_context)addContext=data.add_context;
   return data;
 }
 // The record address is stable across list, search and detail. Authorization stays on the server.
@@ -2035,6 +2062,17 @@ function memoryViewContext(){
     tier:selectionValue('tier'),memory_class:selectionValue('memory-class'),lifecycle:selectionValue('lifecycle')}};
 }
 function notifyMemoryView(){window.dispatchEvent(new CustomEvent('portal-memory-view',{detail:memoryViewContext()}));}
+function resetMemoryFilters(){
+  clearTimeout(filterTimer);
+  for(const id of ['source','agent','project','tier','memory-class','experience-category','search-source'])$(id).value='*';
+  $('lifecycle').value='active';$('memory-filter').value='';$('top-k').value='10';
+  if(searchMode!=='text')setSearchMode('text',false);
+  ++searchRequest;hasSearched=false;$('search-submit').disabled=false;
+  setText($('filter-count'),msg('filterCount',1));
+  setText($('search-count'),msg('searchNotStarted'));$('search-list').replaceChildren();
+  setText($('search-explanation'),msg('searchExplanation'));
+  window.dispatchEvent(new CustomEvent('portal-memory-reset'));
+}
 const memoryTopics={memories:'all',team:'team',profile:'profile',knowledge:'knowledge',experience:'experience',video:'video'};
 function isMemoryView(name){return Object.hasOwn(memoryTopics,name);}
 function renderNavigation(name){
@@ -2057,7 +2095,6 @@ function renderNavigation(name){
 }
 function syncTopicShortcut(){
   const fixed=memoryView!=='memories',preset=topicPresets[memoryTopics[memoryView]];
-  $('open-add').hidden=memoryView==='team'||memoryView==='experience'||memoryView==='video';
   if(fixed){setFilterValue('memory-class',preset.memoryClass,classLabels.get(preset.memoryClass));setFilterValue('tier',preset.tier,tierLabels.get(preset.tier));}
   for(const [id,wrapper]of [['tier','tier-filter'],['memory-class','class-filter']]){$(id).disabled=fixed;$(wrapper).hidden=fixed;}
   const filtered=$('memory-class').value!=='*'||$('tier').value!=='*';
@@ -2087,7 +2124,7 @@ function updateSelection(){
   const count=checked.size;$('batch-bar').hidden=!count;setText($('batch-count'),msg('selectedCount',count));
   $('select-page').checked=!!rows.memories.length&&rows.memories.every(item=>checked.has(item.ref));
   $('select-page').indeterminate=count>0&&!$('select-page').checked;
-  for(const id of ['copy-selected','export-selected','export-json','forget-selected','clear-selection','select-page'])$(id).disabled=batchBusy||memoryLoading;
+  for(const id of ['copy-selected','export-selected','export-with-source','export-json','forget-selected','clear-selection','select-page'])$(id).disabled=batchBusy||memoryLoading;
   $('select-page').disabled ||= !rows.memories.length;
   $('forget-selected').disabled=batchBusy||memoryLoading||!rows.memories.filter(item=>checked.has(item.ref)).every(item=>item.lifecycle==='active'&&!item.experience);
 }
@@ -2103,7 +2140,6 @@ function renderEmptyMemories(root){
   const hint=node('p');
   hint.append(node('span',msg(isBoundExperience()?'experienceEmptyHint':'noFilteredMemoriesHint')),button(msg('memoryGuide'),()=>showDialog('memory-guide'),'link'));
   state.append(image,node('strong',msg('noFilteredMemories')),hint);
-  if(memoryView!=='experience')state.append(button(msg('addMemory'),openAdd,'pill-button'));
   root.append(state);
 }
 function memoryStatusBadge(item,fallback,compact=false){
@@ -2249,7 +2285,7 @@ async function loadMemories(reset=false,direction=null){
   $('dreaming-changes').setAttribute('aria-expanded','false');
   const sequence=++memoryRequest;memoryLoading=true;$('memory-list').inert=true;$('memory-list').setAttribute('aria-busy','true');checked.clear();updateSelection();closeDetail();
   for(const b of document.querySelectorAll('[data-status]')){const active=b.dataset.status===$('lifecycle').value;b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active));}
-  syncTopicShortcut();if(reset){offset=0;snapshot=null;}notifyMemoryView();
+  syncTopicShortcut();if(reset){offset=0;snapshot=null;memoryPage=0;}notifyMemoryView();
   $('page-update').hidden=true;
   setText($('memory-count'),msg('loadingMemories'));$('previous').disabled=true;$('next').disabled=true;
   try{
@@ -2273,14 +2309,24 @@ async function loadMemories(reset=false,direction=null){
     fillOptions('agent',(data.agents||[]).map(([value,label])=>[value,label||value||msg('noAgent')]),msg('allAgents'));
     fillOptions('project',(data.projects||[]).map(v=>[v,v||msg('projectUnspecified')]),msg('allProjects'));
     fillOptions('tier',[...tierLabels].map(([value,label])=>[value,joinText([label,value],' · ')]),msg('allTiers'));
-    $('add-agent-options').replaceChildren(...(data.agents||[]).filter(([value])=>value).map(([value,label])=>new Option(label||value,value)));
-    $('add-project-options').replaceChildren(...(data.projects||[]).filter(Boolean).map(v=>new Option(v,v)));
     fillOptions('memory-class',(data.memory_classes||[]).map(v=>{
       const label=classLabels.get(v);
       return [v,label?joinText([label,v],' · '):v||msg('uncategorized')];
     }),msg('allClasses'));
     const end=offset+data.items.length;
-    setText($('memory-count'),msg('memoryCount',total));$('memory-pager').hidden=!total;$('page-info').textContent=`${total?offset+1:0}–${end} / ${total}`;
+    let totalPages=Math.ceil(total/pageSize);
+    // 锚点翻页的偏移量随增删漂移，页码按浏览顺序计数，并按实际返回范围校正边界和中间窗口。
+    memoryPage=Math.max(0,Math.min(totalPages-1,memoryPage+(direction==='after'?1:direction==='before'?-1:0)));
+    if(offset===0)memoryPage=0;
+    else if(total>0&&end>=total){
+      totalPages=Math.max(totalPages,2);
+      memoryPage=totalPages-1;
+    }else if(total>0){
+      totalPages=Math.max(totalPages,3);
+      memoryPage=Math.max(1,Math.min(totalPages-2,memoryPage));
+    }
+    const currentPage=total?memoryPage+1:0;
+    setText($('memory-count'),msg('memoryCount',total));$('memory-pager').hidden=!total;setText($('page-info'),msg('pageSummary',currentPage,totalPages));
     $('previous').disabled=offset===0;$('next').disabled=end>=total;
     const filterIds=['source','agent','project'];
     if(isBoundExperience())filterIds.push('experience-category');
@@ -2305,33 +2351,14 @@ async function loadMemories(reset=false,direction=null){
   }
   finally{if(sequence===memoryRequest){memoryLoading=false;$('memory-list').inert=false;$('memory-list').setAttribute('aria-busy','false');updateSelection();}}
 }
-function mutationControls(busy){mutationBusy=busy;for(const id of ['new-memory','new-memory-agent','new-memory-project','submit-memory','cancel-memory-dialog','close-memory-dialog','memory-back','confirm-forget','cancel-forget','close-forget-dialog'])$(id).disabled=busy;}
-async function openAdd(){
-  ++memoryActionRequest;
-  const sequence=++addContextRequest;
-  editorMode='add';editorItem=null;editorPreview=false;addContextReady=false;addAgentLocked=false;
-  $('new-memory').value='';$('new-memory-agent').value='';$('new-memory-project').value='';
-  prepareEditor();$('submit-memory').disabled=true;showDialog('memory-dialog');$('new-memory').focus();
-  try{
-    const context=addContext||(await listMemories({limit:1})).add_context;
-    if(sequence!==addContextRequest||editorMode!=='add'||!$('memory-dialog').open)return;
-    addAgentLocked=context.agent_locked;
-    $('new-memory-agent').value=context.agent||'';$('new-memory-agent').readOnly=addAgentLocked;
-    setText($('memory-dialog-tip'),msg(addAgentLocked?'lockedAgentScope':'chooseAgentScope'));
-    addContextReady=true;$('submit-memory').disabled=false;
-  }catch(e){
-    if(sequence===addContextRequest&&editorMode==='add')setText($('memory-dialog-error'),msg('writeLocationError',errorText(e)));
-  }
-}
+function mutationControls(busy){mutationBusy=busy;for(const id of ['new-memory','submit-memory','cancel-memory-dialog','close-memory-dialog','memory-back','confirm-forget','cancel-forget','close-forget-dialog'])$(id).disabled=busy;}
 function prepareEditor(){
-  const isAdd=editorMode==='add';
-  $('memory-dialog').dataset.mode=editorMode;
-  $('add-fields').hidden=!isAdd;$('submit-memory').disabled=false;
-  setText($('memory-dialog-title'),msg(isAdd?'addMemory':'correctMemory'));
-  setText($('memory-dialog-description'),msg(isAdd?'addMemoryDescription':'correctionDescription'));
-  setText($('memory-dialog-tip'),msg(isAdd?'writeLocationLoading':'correctionTip'));
+  $('submit-memory').disabled=false;
+  setText($('memory-dialog-title'),msg('correctMemory'));
+  setText($('memory-dialog-description'),msg('correctionDescription'));
+  setText($('memory-dialog-tip'),msg('correctionTip'));
   setText($('memory-dialog-error'),'');$('memory-editor').hidden=false;$('correction-preview').hidden=true;$('memory-back').hidden=true;
-  setText($('submit-memory'),msg(isAdd?'saveMemory':'previewCorrection'));
+  setText($('submit-memory'),msg('previewCorrection'));
   updateMemoryCounter();
 }
 async function openFreshMemoryAction(item,open,errorLabel=errorText){
@@ -2347,7 +2374,7 @@ async function openFreshMemoryAction(item,open,errorLabel=errorText){
 }
 function openCorrection(item){
   return openFreshMemoryAction(item,fresh=>{
-    editorMode='correct';editorItem=fresh;editorPreview=false;$('new-memory').value=fresh.content;
+    editorItem=fresh;editorPreview=false;$('new-memory').value=fresh.content;
     prepareEditor();showDialog('memory-dialog');$('new-memory').focus();
   },error=>msg('correctionLoadError',errorText(error)));
 }
@@ -2360,8 +2387,6 @@ async function refreshAfterMutation(){
 }
 const fieldLabels=new Map([
   ['target',msg('modelProvider')], ['llm_model',msg('modelName')], ['llm_base_url',msg('modelUrl')], ['llm_api_key','API Key'],
-  ['llm_temperature',msg('temperature')], ['llm_max_tokens',msg('maxTokens')], ['llm_timeout',msg('requestTimeout')],
-  ['llm_max_retries',msg('maxRetries')], ['enable_thinking',msg('thinkingMode')],
 ]);
 function fieldLabel(key){
   return fieldLabels.get(key.split('.').pop())??key;
@@ -2387,10 +2412,8 @@ const providerLabels=new Map([
 function inputFor(field){
   const key=field.key,value=restores.has(key)?field.base:(drafts.has(key)?drafts.get(key):(field.has_override&&!field.endpoint_ignored?field.saved:field.base));let input;
   if(key.endsWith('.target')){input=node('select');for(const v of field.options||[])input.add(option(providerLabels.get(v)??v,v));input.value=value||'echo';}
-  else if(key.endsWith('.enable_thinking')){input=node('select');input.add(option(msg('off'),'false'));input.add(option(msg('on'),'true'));input.value=String(value===true||value==='true');}
   else{
-    input=node('input');input.type=field.secret?'password':/\.(llm_temperature|llm_max_tokens|llm_timeout|llm_max_retries)$/.test(key)?'number':'text';input.autocomplete='new-password';
-    if(input.type==='number')input.step=key.endsWith('llm_temperature')?'0.1':key.endsWith('llm_timeout')?'any':'1';
+    input=node('input');input.type=field.secret?'password':'text';input.autocomplete='new-password';
     if(key.endsWith('llm_base_url')){
       input.value=drafts.get(key)||'';
       const stored=field.endpoint_ignored?field.effective:field.saved;
@@ -2406,46 +2429,13 @@ function inputFor(field){
   input.dataset.readonly=field.writable?'0':'1';input.dataset.key=key;input.disabled=!field.writable||saving;
   input.addEventListener('input',()=>{
     restores.delete(key);drafts.set(key,input.value);invalidatePreview();updateDraftSummary();
+    invalidateModelTest(fieldModelName(key));
     const state=$('state-'+key);if(state){setText(state,msg('unsaved'));state.classList.add('draft');}
-    if(key.endsWith('.target')){if(input.value!=='dashscope'){const thinking=key.slice(0,-7)+'.params.enable_thinking';drafts.delete(thinking);restores.delete(thinking);}renderSettings();}
+    if(key.endsWith('.target'))renderSettings();
   });return input;
 }
-const numericSteppers=new Map([['llm_max_tokens',1],['llm_timeout',1],['llm_max_retries',0]]);
 function applySettingControlState(control){
-  control.disabled=saving||settingsLoading||!configAvailable||control.dataset.readonly==='1'||control.dataset.atLimit==='1';
-}
-function settingStepper(input,parameter){
-  const minimum=numericSteppers.get(parameter);
-  const name=fieldLabel(parameter);
-  function nextValue(direction){
-    if(input.value==='')return direction>0?minimum:null;
-    const current=Number(input.value),value=current+direction;
-    const valid=parameter==='llm_timeout'?value>0:Number.isSafeInteger(value)&&value>=minimum;
-    return Number.isFinite(value)&&valid&&value!==current?value:null;
-  }
-  const control=node('div',undefined,'setting-stepper');
-  const steps=[[-1,'−','decreaseSetting'],[1,'+','increaseSetting']].map(([direction,text,key])=>{
-    const step=button(text,()=>{
-      const value=nextValue(direction);
-      if(step.disabled||value===null)return;
-      input.value=String(value);
-      input.dispatchEvent(new Event('input',{bubbles:true}));
-    });
-    setText(step,msg(key,name),'aria-label');
-    step.dataset.readonly=input.dataset.readonly;
-    settingControls.push(step);
-    return [direction,step];
-  });
-  function updateSteps(){
-    for(const [direction,step] of steps){
-      step.dataset.atLimit=nextValue(direction)===null?'1':'0';
-      applySettingControlState(step);
-    }
-  }
-  input.addEventListener('input',updateSteps);
-  updateSteps();
-  control.append(steps[0][1],input,steps[1][1]);
-  return control;
+  control.disabled=saving||settingsLoading||!configAvailable||control.dataset.readonly==='1';
 }
 function addSettingsSuggestions(box,input,field){
   const suggestions=new Set([...(field.options||[]),field.base,field.endpoint_ignored?field.effective:field.saved]
@@ -2484,6 +2474,7 @@ function renderField(field){
       restores.add(field.key);
       drafts.delete(field.key);
       invalidatePreview();
+      invalidateModelTest(fieldModelName(field.key));
       renderSettings();
       $(input.id).focus();
     },'link');
@@ -2493,32 +2484,90 @@ function renderField(field){
     settingControls.push(reset);
     heading.append(reset);
   }
-  box.append(heading,numericSteppers.has(parameter)?settingStepper(input,parameter):input);
+  box.append(heading,input);
   if(parameter==='llm_model'||parameter==='llm_base_url')addSettingsSuggestions(box,input,field);
   return box;
 }
 function fieldModelName(key){
   return key.slice(4).replace(/\.(?:target|params\.[^.]+)$/, '');
 }
+function modelTestKey(name){
+  return `${settingsInstance??''}\u0000${name}`;
+}
+function updateModelTestControl(name){
+  const control=modelTestControls.get(name),key=modelTestKey(name),state=modelTestStates.get(key);
+  if(!control)return;
+  const testing=state?.state==='testing';
+  control.button.disabled=saving||settingsLoading||!configAvailable||testing;
+  setText(control.button,msg(testing?'testingConnection':'testConnection'));
+  control.button.dataset.state=state?.state||'';
+  control.status.dataset.state=state?.state||'';
+  const text=!state?'':state.state==='testing'?msg('testingConnection')
+    :state.state==='success'?msg('connectionSuccess')
+    :state.state==='failure'?msg('connectionFailure')
+    :msg('connectionTestError',state.message);
+  setText(control.status,text);
+}
+function setModelTestState(name,state){
+  const key=modelTestKey(name);
+  if(state)modelTestStates.set(key,state);else modelTestStates.delete(key);
+  updateModelTestControl(name);
+}
+function invalidateModelTest(name){
+  const key=modelTestKey(name);
+  modelTestSequences.set(key,(modelTestSequences.get(key)??0)+1);
+  modelTestStates.delete(key);
+  updateModelTestControl(name);
+}
+function resetModelTestStates(){
+  modelTestEpoch++;
+  modelTestStates.clear();
+  modelTestSequences.clear();
+  for(const name of modelTestControls.keys())updateModelTestControl(name);
+}
+async function testModelConnection(name){
+  if(saving||settingsLoading||!configAvailable)return;
+  const key=modelTestKey(name);
+  if(modelTestStates.get(key)?.state==='testing')return;
+  let modelChanges={},modelRestores=[];
+  try{
+    modelChanges=changes(name);
+    modelRestores=[...restores].filter(fieldKey=>fieldModelName(fieldKey)===name);
+  }catch(e){
+    setModelTestState(name,{state:'error',message:errorText(e)});
+    return;
+  }
+  const epoch=modelTestEpoch,sequence=(modelTestSequences.get(key)??0)+1;
+  modelTestSequences.set(key,sequence);
+  setModelTestState(name,{state:'testing'});
+  try{
+    const result=await configurationRequest(
+      'test_config',{model:name,changes:modelChanges,restore:modelRestores},
+    );
+    if(epoch!==modelTestEpoch||modelTestSequences.get(key)!==sequence||!modelTestControls.has(name))return;
+    setModelTestState(name,{state:result.ok?'success':'failure'});
+  }catch(e){
+    if(epoch!==modelTestEpoch||modelTestSequences.get(key)!==sequence||!modelTestControls.has(name))return;
+    setModelTestState(name,{state:'error',message:errorText(e)});
+  }
+}
 function renderSettings(){
   const root=$('settings-list');
-  const expanded=new Set(Array.from(root.querySelectorAll('details[open]'), section=>section.dataset.model));
   root.replaceChildren();
   settingControls=[];
+  modelTestControls=new Map();
   const groups=new Map();
   for(const field of fields){
     const name=fieldModelName(field.key);
     if(!groups.has(name))groups.set(name,[]);
     groups.get(name).push(field);
   }
-  const advancedParameters=new Set(['llm_temperature',...numericSteppers.keys(),'enable_thinking']);
   for(const [name,modelFields] of groups){
     if(videoModelSettingsAvailable&&name==='video_vision'&&modelFields.every(field=>!field.writable))continue;
     const group=node('section',undefined,'settings-group');
     const heading=node('div',undefined,'row settings-group-heading');
     heading.append(node('h2',name==='default'?msg('defaultModel'):name),node('span',name==='default'?'default':msg('namedModel'),'badge'));
     const basic=node('div',undefined,'settings-fields');
-    const extra=node('div',undefined,'settings-fields');
     for(const field of modelFields){
       if(field.visible_for_targets?.length){
         const targetKey='llm.'+name+'.target';
@@ -2526,16 +2575,19 @@ function renderSettings(){
         const current=restores.has(targetKey)?target?.base:drafts.get(targetKey)??(target?.has_override&&!target.endpoint_ignored?target.saved:target?.base);
         if(!field.visible_for_targets.includes(current))continue;
       }
-      const list=advancedParameters.has(field.key.split('.').pop())?extra:basic;
-      list.append(renderField(field));
+      basic.append(renderField(field));
     }
     group.append(heading,basic);
-    if(extra.childElementCount){
-      const advanced=node('details',undefined,'settings-advanced');
-      advanced.dataset.model=name;
-      advanced.open=expanded.has(name);
-      advanced.append(node('summary',msg('advancedParameters')),extra);
-      group.append(advanced);
+    if(modelFields.some(field=>field.key.endsWith('.params.llm_model'))){
+      const testRow=node('div',undefined,'row settings-test');
+      const testButton=button(msg('testConnection'),()=>testModelConnection(name),'pill-button');
+      const testStatus=node('span',undefined,'test-status');
+      testStatus.setAttribute('role','status');
+      testStatus.setAttribute('aria-live','polite');
+      testRow.append(testButton,testStatus);
+      modelTestControls.set(name,{button:testButton,status:testStatus});
+      group.append(testRow);
+      updateModelTestControl(name);
     }
     root.append(group);
   }
@@ -2544,6 +2596,7 @@ function renderSettings(){
 function syncSettingsControls(){
   const busy=saving||settingsLoading;
   for(const control of settingControls)applySettingControlState(control);
+  for(const name of modelTestControls.keys())updateModelTestControl(name);
   $('settings-instance').disabled=saving||$('settings-instance').options.length<2;
   $('reload-settings').disabled=saving;
   $('preview').disabled=busy||!configAvailable;
@@ -2560,6 +2613,7 @@ function setConfigurationStatus(text,state=''){
 }
 function selectSettingsInstance(instanceId){
   if(instanceId===settingsInstance)return;
+  resetModelTestStates();
   settingsInstance=instanceId;
   if(!instanceDrafts.has(instanceId))instanceDrafts.set(instanceId,{drafts:new Map(),restores:new Set()});
   ({drafts,restores}=instanceDrafts.get(instanceId));
@@ -2572,6 +2626,7 @@ function configurationRequest(action,payload={}){
 async function loadSettings(message,{refreshInstances=true}={}){
   const sequence=++settingsRequest;
   settingsLoading=true;
+  resetModelTestStates();
   invalidatePreview();
   setConfigurationStatus(msg('loadingSettings'));
   syncSettingsControls();
@@ -2603,8 +2658,8 @@ async function loadSettings(message,{refreshInstances=true}={}){
       ?msg('endpointIgnored')
       :settingsNeedApply?msg('applyPending',data.version,data.applied_version??msg('unknown')):'';
     setConfigurationStatus(state,state?'pending':'');
-    fields=data.fields.filter(field=>!field.key.startsWith('prompts.'));
-    if(data.ignored_overrides)notice(msg('ignoredOverrides'));
+    fields=data.fields.filter(field=>field.key.startsWith('llm.')&&fieldLabels.has(field.key.split('.').pop()));
+    notice(data.ignored_overrides?msg('ignoredOverrides'):'');
     invalidatePreview(message??(settingsLoaded&&(drafts.size||restores.size)?msg('settingsRefreshed'):''));
     settingsLoaded=true;
     renderSettings();
@@ -2619,14 +2674,18 @@ async function loadSettings(message,{refreshInstances=true}={}){
     if(sequence===settingsRequest){settingsLoading=false;syncSettingsControls();}
   }
 }
-function changes(){const result={};for(const [key,value]of drafts){if(key.endsWith('.llm_api_key')&&!value)continue;if(key.endsWith('.llm_base_url')&&!value.trim())continue;if(key.endsWith('.enable_thinking'))result[key]=value==='true';else if(/\.(llm_temperature|llm_max_tokens|llm_timeout|llm_max_retries)$/.test(key)){if(!String(value).trim()||!Number.isFinite(Number(value)))throw portalError(msg('invalidNumber',fieldLabel(key)));result[key]=Number(value);}else result[key]=value;}return result;}
+function changes(model){const result={};for(const [key,value]of drafts){if(model!==undefined&&fieldModelName(key)!==model)continue;if(!fields.some(field=>field.key===key))continue;if(key.endsWith('.llm_api_key')&&!value)continue;if(key.endsWith('.llm_base_url')&&!value.trim())continue;result[key]=value;}return result;}
 let agentState = null, agentRequest = 0, agentPoll, agentSending = false, agentFailures = 0;
 let disconnectTarget = null, disconnectRow = null, setupClient = null, agentPending = null;
+let agentReplacement = null, agentReplacementSeen = '';
 const agentVerifications = new Map();
 let agentImportSelection = null, agentImportApplying = null;
 const agentStatuses = {
   unscanned:'agentPending', missing:'agentMissing', available:'agentAvailable',
+  not_ready:'agentNotReady',
   disconnected:'agentDisconnected', connected:'agentConnected',
+  not_connected:'agentNotConnectedHere',
+  cleanup:'agentCleanupPending',
   unverified:'agentUnverified', failed:'agentCheckFailed',
 };
 
@@ -2634,6 +2693,8 @@ function agentFailureKey(issue) {
   return {
     host_config_conflict:'agentHostConflict', project_space_denied:'agentProjectSpaceDenied', mcp_missing:'agentMcpMissing',
     legacy_host_config:'agentLegacyHostConflict',
+    client_not_installed:'agentClientNotInstalled',
+    client_not_initialized:'agentClientNotInitialized',
     mcp_verifier_missing:'agentVerifierMissing', mcp_start_failed:'agentBridgeStart',
     mcp_service_failed:'agentBridgeService', mcp_timeout:'agentBridgeTimeout',
     mcp_handshake_failed:'agentBridgeHandshake', mcp_config_changed:'agentBridgeConfig',
@@ -2644,13 +2705,17 @@ function agentFailure(host, issue) {
   return msg(agentFailureKey(issue), host);
 }
 
+const agentBrands = {
+  codex:'Codex', dsh:'DSH', hermes:'Hermes', workbuddy:'WorkBuddy', jiuwenswarm:'WorkSwarm',
+};
+
 function agentName(client) {
   const {host, variant} = client;
-  if (host === 'codex') return 'Codex';
+  if (host === 'codex') return agentBrands.codex;
   if (host === 'dsh' && variant === 'desktop') return msg('agentDesktop');
   if (host === 'dsh' && variant === 'web') return msg('agentWeb');
   if (host === 'workbuddy' && variant === 'community') return msg('agentCommunity');
-  const brand = {dsh:'DSH', hermes:'Hermes', workbuddy:'WorkBuddy'}[host] || host;
+  const brand = Object.hasOwn(agentBrands, host) ? agentBrands[host] : host;
   return variant && variant !== 'default' ? brand + ' · ' + variant : brand;
 }
 
@@ -2688,6 +2753,7 @@ function updateAgentNotices(initial, action) {
   const finished = agentImportRows().filter(job => !['queued', 'running'].includes(job.state));
   syncAgentNotices(importResultTimers, new Set(finished.map(job => job.job_id)), initial, renderAgentImportTasks);
   const failures = new Set(agentState.issues.filter(issue => {
+    if (issue.startsWith('host_not_ready:')) return true;
     if (!issue.startsWith('connect_failed:')) return false;
     const reason = issue.split(':')[2];
     return ['agentConnectFailed', 'agentProjectSpaceDenied'].includes(agentFailureKey(reason));
@@ -2714,6 +2780,26 @@ function agentFeedback(message, tone = 'info', fromIssues = false) {
 function agentRowKey(client) {
   // Legacy DSH variants can share one installation, but have separate rows.
   return `${client.verify_target || client.target}:${client.variant}`;
+}
+
+function showAgentReplacement(confirmation) {
+  const client = (agentState?.clients || []).find(item =>
+    item.target === confirmation.target
+    || item.connect_target === confirmation.target
+    || item.instance_target === confirmation.target)
+    || {host:confirmation.host, variant:''};
+  const name = agentDisplayName(client);
+  setText($('agent-replace-title'), msg('agentReplaceTitle', name));
+  setText($('agent-replace-copy'), msg('agentReplaceCopy', name));
+  setText($('agent-confirm-replace'), msg('agentConfirmReplace'));
+  const entries = (confirmation.items || []).map(item =>
+    `[${item.layer || 'mcp'}] ${item.action || 'replace'} ${item.name || 'jiuwen-memory'}`
+    + (item.path ? ` (${item.path})` : ''));
+  setText($('agent-replace-entries'), msg('agentReplaceEntries', entries.join('\n')));
+  agentReplacement = confirmation;
+  agentState.confirmation = confirmation;
+  showDialog('agent-replace-dialog');
+  $('agent-cancel-replace').focus();
 }
 
 function agentImportRows() {
@@ -2760,21 +2846,38 @@ function agentCard(client, busy) {
   const card = node('article', undefined, 'agent-card');
   const head = node('div', undefined, 'row');
   const connected = client.status === 'connected';
-  const available = ['available','disconnected','failed'].includes(client.status);
+  const available = ['available','disconnected','failed','not_connected'].includes(client.status);
   const rowKey = agentRowKey(client);
   const verification = agentVerifications.get(rowKey) || null;
   const checking = verification === 'checking';
   const rowBusy = busy && agentPending?.row === rowKey;
-  const tone = connected ? ' green'
+  const pendingConnectTarget = client.connect_target ||
+    (available && !client.verify_target ? client.target : null);
+  const connectTarget = connected ? null : pendingConnectTarget;
+  const connecting = busy && agentPending?.action === 'connect'
+    && (rowBusy || (pendingConnectTarget && agentPending.target === pendingConnectTarget));
+  const tone = connecting ? ' amber'
+    : connected ? ' green'
     : client.status === 'failed' ? ' red'
-    : client.status === 'unverified' ? ' amber'
+    : ['unverified','not_ready','cleanup'].includes(client.status) ? ' amber'
     : client.status === 'available' ? ' blue' : '';
   head.append(sourceIcon(client.host), node('h3', name),
-    node('span', msg(agentStatuses[client.status]), 'badge' + tone));
+    node('span', msg(connecting ? 'agentConnecting' : agentStatuses[client.status]), 'badge' + tone));
   card.append(head);
+  if (client.status === 'cleanup') {
+    card.append(node('p', msg('agentSwarmCleanup'), 'agent-note'));
+  }
   if (client.conflict) {
     card.append(node('p', msg('agentConflict', name, (client.install_ids || []).join(', ')), 'agent-issue'));
+    if (client.cleanup_command) {
+      card.append(node('p', msg('agentCleanupRetry'), 'agent-note'),
+        node('code', client.cleanup_command, 'agent-cleanup-command'));
+    }
     return card;
+  }
+  if (client.cleanup_command) {
+    card.append(node('p', msg('agentCleanupRetry'), 'agent-note'),
+      node('code', client.cleanup_command, 'agent-cleanup-command'));
   }
   if (client.host === 'workbuddy' && (connected || client.status === 'unverified')) {
     card.append(node('p', msg('agentWorkBuddyAuthorization'), 'agent-note'));
@@ -2791,6 +2894,13 @@ function agentCard(client, busy) {
       }, 'agent-btn');
       verify.disabled = busy;
       actions.append(verify);
+      if (connected && agentState.worker_connections?.includes(client.verify_target)) {
+        const enabled = agentState.swarm_restore.includes(client.verify_target);
+        const restore = button(msg(enabled ? 'agentSwarmOff' : 'agentSwarmOn'),
+          () => loadAgents('set_restore', client.verify_target, false, rowKey, {restore:!enabled}), 'agent-btn quiet');
+        restore.disabled = busy;
+        actions.append(restore);
+      }
     }
     if (canImport) {
       const importButton = button(msg('agentImport'),
@@ -2815,18 +2925,19 @@ function agentCard(client, busy) {
       card.append(node('p', msg('agentSharedInstall'), 'agent-note'));
     }
   }
-  if (available && client.target && !client.verify_target) {
-    const connecting = rowBusy && agentPending.action === 'connect';
+  if (connectTarget) {
     const label = connecting ? 'agentConnecting'
       : ({disconnected:'agentReconnect', failed:'agentRetryConnect'}[client.status] || 'agentConnect');
     const connect = button(msg(label),
-      () => client.host === 'workbuddy' || agentState.availability === 'uninitialized'
-        ? showAgentConsent(client, rowKey) : loadAgents('connect', client.target, false, rowKey),
+      () => agentState.swarm_managed || agentState.availability === 'uninitialized'
+        ? showAgentConsent({...client, target:connectTarget}, rowKey)
+        : loadAgents('connect', connectTarget, false, rowKey),
       'agent-btn');
     connect.disabled = busy;
     (actions || card).append(connect);
+    if (actions && !card.contains(actions)) card.append(actions);
   }
-  let issue = !checking && client.issue ? agentFailure(name, client.issue) : null;
+  let issue = !connecting && !checking && client.issue ? agentFailure(name, client.issue) : null;
   if (!issue && verification === 'unknown') issue = msg('agentVerifyUnknown');
   if (issue || (verification === 'passed' && connected)) {
     const result = node('p', issue || msg('agentVerified'), issue ? 'agent-issue' : 'agent-verified');
@@ -2852,7 +2963,20 @@ function renderAgents() {
   const copy = availability === 'unsupported' ? 'agentUnsupported'
     : !canManage ? 'agentUnbound' : auto ? 'agentOnCopy' : scanned ? 'agentScannedCopy' : 'agentOffCopy';
   const policy = url ? joinText([msg(copy), msg('agentHttpTarget', url)], ' ') : msg(copy);
-  setText($('agent-policy-copy'), policy);
+  setText($('agent-policy-copy'), agentState.swarm_managed ? joinText([policy, msg('agentSwarmExit')], ' ') : policy);
+  const pending = agentState.swarm_pending || [];
+  $('agent-swarm-pending').hidden = !pending.length || working;
+  setText($('agent-swarm-message'), joinText(pending.map(item => joinText([
+    item.target, msg(item.state === 'cleanup' ? 'agentSwarmCleanup' : 'agentSwarmFailed'),
+  ], ' · ')), ' '));
+  const options = $('agent-swarm-options');
+  options.replaceChildren();
+  for (const {target} of pending) {
+    if (agentState.swarm_restore.includes(target)) {
+      options.append(button(joinText([msg('agentSwarmOff'), target], ' · '),
+        () => loadAgents('set_restore', target), 'quiet'));
+    }
+  }
   if ((!canManage || (auto && !setupClient) || busy) && $('agent-consent-dialog').open) $('agent-consent-dialog').close();
   if ($('agent-consent-dialog').open) renderAgentConsent();
   $('agent-policy-actions').hidden = !canManage;
@@ -2917,6 +3041,14 @@ function renderAgentIssues() {
   const issues = agentState.issues.filter(issue => connectionFailureTimers.get(issue) !== null);
   const notes = issues.map(issue => {
     if (issue.startsWith('host_not_found:')) return '';
+    if (issue === 'replacement_required') {
+      return agentState.confirmation ? '' : msg('agentReplacementRequired');
+    }
+    if (issue.startsWith('host_not_ready:')) {
+      const [, host, reason] = issue.split(':');
+      if (clients.some(c => c.host === host && c.issue === reason && reason)) return '';
+      return agentFailure(agentName({host}), reason);
+    }
     if (issue.startsWith('connect_failed:')) {
       const [, host, reason] = issue.split(':');
       if (clients.some(c => c.host === host && c.issue === reason && reason)) return '';
@@ -2931,22 +3063,31 @@ function renderAgentIssues() {
       return msg(key, agentName({host}));
     }
     return msg({target_changed:'agentChanged', kept_changes:'agentKept',
-      kept_modified_skill:'agentModifiedSkillKept', worker_timeout:'agentWorkerTimeout',
+      restore_not_saved:'agentRestoreNotSaved',
+      cleanup_incomplete:'agentCleanupIncomplete',
+      worker_timeout:'agentWorkerTimeout',
       operator_homes_unavailable:'agentOperatorHomes', agent_import_busy:'agentImportBusy'}[issue] || 'agentFailed');
   }).filter(Boolean);
-  const hasError = issues.some(issue => !['kept_changes', 'kept_modified_skill'].includes(issue)
+  const hasError = issues.some(issue => ![
+    'kept_changes', 'replacement_required'
+  ].includes(issue)
     && !issue.startsWith('host_not_found:'));
   agentFeedback(joinText(notes, '\n'), hasError ? 'error' : 'info', true);
 }
 
-async function loadAgents(action = 'status', target = null, initialize = false, rowKey = null) {
+async function loadAgents(
+  action = 'status', target = null, initialize = false, rowKey = null,
+  {replacementToken = '', restore = false} = {}
+) {
   if (activeTab !== 'agents' || agentSending) return false;
   clearTimeout(agentPoll);
   const sequence = ++agentRequest;
   agentSending = action !== 'status';
   if (agentSending) {
     // Disabling the schedule does not replace the worker currently being polled.
-    if (action !== 'disable') agentPending = {action, row: rowKey};
+    if (action !== 'disable') agentPending = {action, row: rowKey, target, restore};
+    if (agentState && action !== 'disable') agentState.issues = [];
+    if (action === 'connect') agentReplacementSeen = '';
     if (action === 'scan' || action === 'enable') agentVerifications.clear();
     else if (rowKey && action !== 'verify') agentVerifications.delete(rowKey);
     if ($('agent-consent-dialog').open) $('agent-consent-dialog').close();
@@ -2958,6 +3099,11 @@ async function loadAgents(action = 'status', target = null, initialize = false, 
     const body = {action};
     if (target) body.target = target;
     if (initialize) body.initialize = true;
+    if (replacementToken) {
+      body.replace = true;
+      body.replacement_token = replacementToken;
+    }
+    if (action === 'set_restore' || (action === 'connect' && restore)) body.swarm_restore = restore;
     const data = await request('agent_connections', body);
     if (sequence !== agentRequest || activeTab !== 'agents') return false;
     const initial = !agentState;
@@ -2968,6 +3114,8 @@ async function loadAgents(action = 'status', target = null, initialize = false, 
     updateAgentNotices(initial, action);
     agentFailures = 0;
     agentSending = false;
+    const restoreOnReplace = agentPending?.action === 'connect' &&
+      agentPending.target === data.confirmation?.target && agentPending.restore;
     if (!data.busy) {
       if (agentPending?.action === 'verify' && agentVerifications.get(agentPending.row) === 'checking') {
         const checked = data.clients.find(client => agentRowKey(client) === agentPending.row);
@@ -2983,6 +3131,13 @@ async function loadAgents(action = 'status', target = null, initialize = false, 
       agentPending = null;
     }
     renderAgents();
+    if (!data.busy && data.confirmation) {
+      const seen = JSON.stringify(data.confirmation);
+      if (agentReplacementSeen !== seen) {
+        agentReplacementSeen = seen;
+        showAgentReplacement({...data.confirmation, restore:restoreOnReplace});
+      }
+    }
     if (data.busy || agentImportRows().some(job => ['queued', 'running'].includes(job.state))) {
       agentPoll = setTimeout(() => loadAgents(), 800);
     }
@@ -3026,6 +3181,7 @@ async function loadAgents(action = 'status', target = null, initialize = false, 
 }
 
 $('agent-scan').onclick = () => loadAgents('scan');
+$('agent-swarm-retry').onclick = () => loadAgents('retry_swarm');
 $('agent-retry').onclick = () => { agentFailures = 0; return loadAgents(); };
 function renderAgentConsent() {
   const {service_home:home, document_root:docs, service_url:url} = agentState;
@@ -3036,7 +3192,9 @@ function renderAgentConsent() {
   const name = setupClient && (setupClient.client.label
     ? joinText([agentName(setupClient.client), setupClient.client.label], ' · ') : agentName(setupClient.client));
   setText($('agent-consent-title'), name ? msg('agentConnectTitle', name) : msg('agentConsentTitle'));
-  setText($('agent-consent-copy'), msg(name ? 'agentConnectCopy' : url ? 'agentHttpConsent' : 'agentConsentCopy'));
+  const copy = msg(name ? 'agentConnectCopy' : url ? 'agentHttpConsent' : 'agentConsentCopy');
+  setText($('agent-consent-copy'), agentState.swarm_managed ? joinText([copy, msg('agentSwarmExit')], ' ') : copy);
+  $('agent-swarm-consent').hidden = !(name && agentState.swarm_managed);
   setText($('agent-workbuddy-authorization'), workBuddyNeedsAuthorization ? msg('agentWorkBuddyAuthorization') : '');
   $('agent-workbuddy-authorization').hidden = !workBuddyNeedsAuthorization;
   setText($('agent-confirm-enable'), msg(name ? 'agentConnect' : 'agentAllow'));
@@ -3046,6 +3204,7 @@ function renderAgentConsent() {
 }
 function showAgentConsent(client = null, rowKey = null) {
   setupClient = client ? {client, rowKey} : null;
+  $('agent-swarm-restore').checked = false;
   renderAgentConsent();
   showDialog('agent-consent-dialog');
   $('agent-confirm-enable').focus();
@@ -3062,18 +3221,38 @@ function showImportEgress(egress) {
     ? msg('agentImportEgress', services.join(', ')) : '');
 }
 
+function agentImportReaderNames(readers) {
+  const entries = [];
+  const installations = new Map();
+  for (const row of readers) {
+    const scope = row.scope || {};
+    const identity = scope.user || scope.agent || scope.org;
+    if (!identity) continue;
+    const host = (scope.user || scope.agent)?.match(/^(.+)-[0-9a-f]{16}$/)?.[1];
+    if (!host || !Object.hasOwn(agentBrands, host)) {
+      entries.push({name: identity, count: 1});
+      continue;
+    }
+    if (!installations.has(host)) {
+      const entry = {name: agentName({host}), count: 0};
+      installations.set(host, entry);
+      entries.push(entry);
+    }
+    installations.get(host).count++;
+  }
+  return entries.map(({name, count}) =>
+    count > 1 ? msg('agentImportReaderInstances', name, count) : name);
+}
+
 function showAgentImportShared(data) {
   const target = data?.target;
-  const readers = data?.readers || [];
   setText($('agent-import-target'), target
     ? msg('agentImportSharedTarget', target.org, target.space) : '');
-  const names = readers.map(row => {
-    const scope = row.scope || {};
-    return scope.user || scope.agent || scope.org || '';
-  }).filter(Boolean);
+  // Display groups never replace the full reader snapshot used for confirmation.
+  const names = agentImportReaderNames(data?.readers || []);
   setText($('agent-import-readers'), target
     ? names.length
-      ? msg('agentImportSharedReaders', names.join(', '))
+      ? msg('agentImportSharedReaders', ...names)
       : msg('agentImportSharedNoReaders')
     : '');
 }
@@ -3530,6 +3709,8 @@ async function runAgentImport(reextract = null) {
       clearAgentImportPreview(selection);
       setText($('agent-import-error'), msg('agentImportChanged'));
       await loadAgentImportOptions(selection, new Set(selected));
+    } else if (error.code === 'AgentImportStorageError') {
+      setText($('agent-import-error'), msg('agentImportStorage'));
     } else {
       setText($('agent-import-error'), msg('agentImportFailed'));
     }
@@ -3554,6 +3735,7 @@ $('agent-confirm-enable').onclick = () => loadAgents(
   setupClient?.client.target,
   agentState.availability === 'uninitialized',
   setupClient?.rowKey || null,
+  {restore:!!agentState.swarm_managed && $('agent-swarm-restore').checked},
 );
 for (const id of ['agent-cancel-enable', 'close-agent-consent']) {
   $(id).onclick = () => $('agent-consent-dialog').close();
@@ -3565,15 +3747,39 @@ $('agent-confirm-disconnect').onclick = () => {
   $('agent-disconnect-dialog').close();
   return loadAgents('disconnect', disconnectTarget, false, disconnectRow);
 };
+for (const id of ['agent-cancel-replace', 'close-agent-replace']) {
+  $(id).onclick = () => {
+    agentReplacement = null;
+    if (agentState) agentState.confirmation = null;
+    $('agent-replace-dialog').close();
+    if (agentState) renderAgentIssues();
+  };
+}
+$('agent-confirm-replace').onclick = () => {
+  const confirmation = agentReplacement;
+  if (!confirmation) return false;
+  agentReplacement = null;
+  if (agentState) agentState.confirmation = null;
+  $('agent-replace-dialog').close();
+  return loadAgents(
+    'connect',
+    confirmation.target, false, null,
+    {replacementToken:confirmation.replacement_token, restore:confirmation.restore}
+  );
+};
 
 async function switchTab(name,load=true){
   clearTimeout(agentPoll);
   ++agentRequest;
   agentSending = false;
   agentPending = null;
+  agentReplacement = null;
+  if ($('agent-replace-dialog').open) $('agent-replace-dialog').close();
   agentVerifications.clear();
   if(name==='search'){await switchTab('memories');setSearchMode('semantic');$('memory-filter').focus();return;}
+  const previousTab=activeTab;
   notice('');closeDetail();clearTimeout(filterTimer);renderNavigation(name);
+  if(previousTab!==name&&(isMemoryView(previousTab)||isMemoryView(name)))resetMemoryFilters();
   closeExperienceDetail();
   if(name==='experience'){
     try{await browserReady;}
@@ -3586,7 +3792,7 @@ async function switchTab(name,load=true){
   $('browse-results').hidden=searchMode!=='text'||name==='video';
   $('experience-category-field').hidden=!isBoundExperience();
   if(name==='video'){++memoryRequest;syncTopicShortcut();notifyMemoryView();return;}
-  if(isMemoryView(name)&&load){const preset=topicPresets[memoryTopics[name]];setFilterValue('memory-class',preset.memoryClass,classLabels.get(preset.memoryClass)||msg('allClasses'));setFilterValue('tier',preset.tier,tierLabels.get(preset.tier)||msg('allTiers'));return loadMemories(true);}
+  if(isMemoryView(name)&&load){if(previousTab!==name){const preset=topicPresets[memoryTopics[name]];setFilterValue('memory-class',preset.memoryClass,classLabels.get(preset.memoryClass)||msg('allClasses'));setFilterValue('tier',preset.tier,tierLabels.get(preset.tier)||msg('allTiers'));}return loadMemories(true);}
   if(name==='overview')return loadOverview();
   if(name==='agents'){
     agentFailures = 0;
@@ -3623,22 +3829,22 @@ function setSearchMode(mode,reload=true){
 $('mode-text').onclick=()=>setSearchMode('text');$('mode-semantic').onclick=()=>setSearchMode('semantic');
 $('refresh').onclick=()=>{notice('');if(memoryView==='video'){notifyMemoryView();return;}return loadMemories(true);};for(const id of ['source','agent','project','tier','memory-class','lifecycle'])$(id).onchange=()=>{clearTimeout(filterTimer);notice('');loadMemories(true);};
 $('memory-filter').oninput=()=>{clearTimeout(filterTimer);if(memoryView==='video'){filterTimer=setTimeout(()=>notifyMemoryView(),250);return;}if(searchMode==='text')filterTimer=setTimeout(()=>loadMemories(true),250);else{++searchRequest;$('search-submit').disabled=false;setText($('search-count'),msg('queryChanged'));$('search-list').replaceChildren();closeDetail();}};
-$('reset-filters').onclick=async()=>{clearTimeout(filterTimer);for(const id of ['source','agent','project','tier','memory-class'])$(id).value='*';$('experience-category').value='*';$('lifecycle').value='active';$('memory-filter').value='';notice('');if(memoryView==='video'){notifyMemoryView();return;}await loadMemories(true);};
+$('reset-filters').onclick=async()=>{notice('');resetMemoryFilters();if(memoryView==='video'){notifyMemoryView();return;}await loadMemories(true);};
 $('previous').onclick=()=>loadMemories(false,'before');
 $('next').onclick=()=>loadMemories(false,'after');
 $('page-start').onclick=()=>loadMemories(true);
-$('open-add').onclick=openAdd;$('close-sources').onclick=()=>$('sources-dialog').close();
+$('close-sources').onclick=()=>$('sources-dialog').close();
 $('close-memory-guide').onclick=()=>$('memory-guide').close();
 for(const id of ['close-memory-dialog','cancel-memory-dialog'])$(id).onclick=()=>{if(!mutationBusy)$('memory-dialog').close();};
 for(const id of ['close-forget-dialog','cancel-forget'])$(id).onclick=()=>{if(!mutationBusy)$('forget-dialog').close();};
 for(const id of ['memory-dialog','forget-dialog'])$(id).addEventListener('cancel',event=>{if(mutationBusy)event.preventDefault();});
-for(const id of ['memory-dialog','forget-dialog','sources-dialog','detail-dialog','experience-dialog','memory-guide','dreaming-change-dialog'])$(id).addEventListener('keydown',event=>{if(event.key!=='Tab')return;const controls=[...$(id).querySelectorAll('button:not([disabled]),input:not([disabled]),textarea:not([disabled]),select:not([disabled]),summary,a[href]')].filter(el=>el.getClientRects().length);const first=controls[0],last=controls.at(-1);if(!first){event.preventDefault();return;}if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}});
+for(const id of ['memory-dialog','forget-dialog','sources-dialog','detail-dialog','experience-dialog','memory-guide','dreaming-change-dialog','agent-replace-dialog'])$(id).addEventListener('keydown',event=>{if(event.key!=='Tab')return;const controls=[...$(id).querySelectorAll('button:not([disabled]),input:not([disabled]),textarea:not([disabled]),select:not([disabled]),summary,a[href]')].filter(el=>el.getClientRects().length);const first=controls[0],last=controls.at(-1);if(!first){event.preventDefault();return;}if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}});
 function updateMemoryCounter(){const input=$('new-memory');setText($('memory-counter'),msg('characterCount',input.value.length,input.maxLength));}
 $('new-memory').oninput=updateMemoryCounter;
 $('memory-back').onclick=()=>{editorPreview=false;prepareEditor();$('new-memory').focus();};
-$('add-form').onsubmit=async event=>{
-  event.preventDefault();if(mutationBusy||(editorMode==='add'&&!addContextReady))return;const content=$('new-memory').value.trim();if(!content){setText($('memory-dialog-error'),msg('emptyMemoryContent'));return;}
-  if(editorMode==='correct'&&!editorPreview){
+$('correction-form').onsubmit=async event=>{
+  event.preventDefault();if(mutationBusy)return;const content=$('new-memory').value.trim();if(!content){setText($('memory-dialog-error'),msg('emptyMemoryContent'));return;}
+  if(!editorPreview){
     if(content===editorItem.content.trim()){setText($('memory-dialog-error'),msg('unchangedContent'));return;}
     editorPreview=true;$('memory-editor').hidden=true;$('correction-preview').hidden=false;
     $('correction-preview').replaceChildren(node('p',msg('originalMemory'),'muted'),node('div',editorItem.content,'preview-block before'),node('p',msg('correctedMemory'),'muted'),node('div',content,'preview-block after'));
@@ -3646,19 +3852,11 @@ $('add-form').onsubmit=async event=>{
   }
   mutationControls(true);setText($('memory-dialog-error'),'');setText($('submit-memory'),msg('savingMemory'));
   try{
-    let message=msg('correctionSaved');
-    if(editorMode==='add'){
-      const scope=addAgentLocked?{}:{agent:$('new-memory-agent').value.trim()};
-      const items=await request('add',{content,scope,system_metadata:{project:$('new-memory-project').value.trim()}});
-      if(!items.length)throw portalError(msg('noMemoryProduced'));
-      message=msg('memoriesSaved',msg('memoryCount',items.length));
-    }else{
-      await request('update',{...JSON.parse(editorItem.ref),patch:{content}});
-    }
-    $('memory-dialog').close();$('new-memory').value='';await refreshAfterMutation();notice(message);
+    await request('update',{...JSON.parse(editorItem.ref),patch:{content}});
+    $('memory-dialog').close();$('new-memory').value='';await refreshAfterMutation();notice(msg('correctionSaved'));
   }
   catch(e){setText($('memory-dialog-error'),msg('saveMemoryError',errorText(e)));}
-  finally{mutationControls(false);setText($('submit-memory'),msg(editorMode==='add'?'saveMemory':'confirmCorrection'));}
+  finally{mutationControls(false);setText($('submit-memory'),msg('confirmCorrection'));}
 };
 $('confirm-forget').onclick=async()=>{
   if(mutationBusy||!forgetItems.length)return;
@@ -3707,7 +3905,7 @@ $('settings-instance').onchange=()=>{
   selectSettingsInstance(picker.value);
   return loadSettings(undefined,{refreshInstances:false});
 };
-$('discard-drafts').onclick=()=>{if(saving||settingsLoading)return;drafts.clear();restores.clear();invalidatePreview();renderSettings();syncSettingsControls();};
+$('discard-drafts').onclick=()=>{if(saving||settingsLoading)return;drafts.clear();restores.clear();resetModelTestStates();invalidatePreview();renderSettings();syncSettingsControls();};
 $('preview').onclick=()=>{
   if(saving||settingsLoading||!configAvailable)return;
   try{
@@ -3779,18 +3977,47 @@ $('forget-selected').onclick=()=>{
   setText($('forget-title'),msg('forgetSelectedQuestion',count));
   setText($('forget-content'),joinText([msg('forgetBatchDetails',count),'',...items.map(titleOf)],'\n'));
 };
+function markdownWithSource(item) {
+  const status = lifecycleLabels.get(item.lifecycle) || msg('statusUnknown');
+  // Keep an application label on one line and outside Markdown link or HTML syntax.
+  const source = typeof item.source === 'string' ? item.source.trim().replace(/\s+/g, ' ') : '';
+  const app = source ? source.replace(/[\\`*_{}\[\]()<>|&~!]/g, '\\$&') : msg('sourceUnknown');
+  const when = msg(item.boundExperience ? 'experienceUpdated' : 'recordedAt');
+  const header = joinText([
+    '**', status, '** · ', msg('memoryMetadata', msg('sourceApp'), app), ' · ',
+    msg('memoryMetadata', when, timeLabel(item.created_at)),
+  ]);
+  // Keep even an unclosed code fence inside this record's blockquote.
+  const body = (item.content || '').split(/\r\n?|\n/).map(line => line ? '> ' + line : '>');
+  return [`> ${textOf(header)}`, '>', ...body].join('\n');
+}
 async function exportSelected(format){
   if(batchBusy)return;const items=rows.memories.filter(item=>checked.has(item.ref));if(!items.length)return;
   setBatchBusy(true);
   try{const fresh=[];for(const item of items)fresh.push(await fetchRecord(item.ref));
-    const text=format==='json'?JSON.stringify(fresh.map(({ref,...item})=>item),null,2):fresh.map(item=>item.content||'').join('\n\n---\n\n');
+    const text = format === 'json'
+      ? JSON.stringify(fresh.map(({ref, ...item}) => item), null, 2)
+      : fresh.map(format === 'with-source' ? markdownWithSource : item => item.content || '').join('\n\n---\n\n');
     const count=msg('memoryCount',fresh.length);
     if(format==='copy'){await navigator.clipboard.writeText(text);notice(msg('memoriesCopied',count));}
-    else{const url=URL.createObjectURL(new Blob([text],{type:format==='json'?'application/json;charset=utf-8':'text/markdown;charset=utf-8'}));const link=node('a');link.href=url;link.download='memories-'+new Date().toISOString().slice(0,10)+(format==='json'?'.json':'.md');document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);notice(msg('memoriesExported',count));}
+    else {
+      const type = format === 'json' ? 'application/json' : 'text/markdown';
+      const suffix = format === 'with-source' ? '-with-source.md' : format === 'json' ? '.json' : '.md';
+      const url = URL.createObjectURL(new Blob([text], {type:type + ';charset=utf-8'}));
+      const link = node('a');
+      link.href = url;
+      link.download = 'memories-' + new Date().toISOString().slice(0, 10) + suffix;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      notice(msg('memoriesExported', count));
+    }
   }catch(e){notice(msg('copyExportError',errorText(e)),true);}
   finally{setBatchBusy(false);}
 }
 $('copy-selected').onclick=()=>exportSelected('copy');$('export-selected').onclick=()=>exportSelected('markdown');$('export-json').onclick=()=>exportSelected('json');
+$('export-with-source').onclick = () => exportSelected('with-source');
 const overviewFormats = Object.fromEntries(['zh-CN', 'en'].map(locale => [
   locale, {
     share: new Intl.NumberFormat(locale, {style:'percent', maximumFractionDigits:1}),
@@ -3909,6 +4136,7 @@ function renderActivityView() {
   syncActivityControls();
 
   const slice = activitySlice();
+  $('calendar-panel').style.setProperty('--activity-day-count', String(Math.max(1, slice.length)));
   if (!slice.length) return;
 
   const sliceTotal = slice.reduce((sum, item) => sum + item.count, 0);
@@ -3940,15 +4168,21 @@ function renderActivityView() {
     if (activityState.tableOpen) renderActivityTable(slice);
   }
 
-  const tickIndices = new Set();
+  // Bars and ticks share the same daily grid. Month labels span only their own dates.
+  const tickColumns = new Map();
   if (slice.length > 60) {
-    for (const [i, item] of slice.entries()) {
-      if (item.date.getUTCDate() === 1 || (i === 0 && item.date.getUTCDate() <= 14)) tickIndices.add(i);
+    for (let start = 0; start < slice.length;) {
+      let end = start + 1;
+      while (end < slice.length && slice[end].monthKey === slice[start].monthKey) end++;
+      if (start > 0 || slice[start].date.getUTCDate() <= 14) {
+        tickColumns.set(start, (start + 1) + ' / ' + (end + 1));
+      }
+      start = end;
     }
   } else {
     const step = slice.length <= 16 ? 3 : slice.length <= 35 ? 5 : 10;
-    for (let i = 0; i < slice.length; i += step) tickIndices.add(i);
-    tickIndices.add(slice.length - 1);
+    for (let i = 0; i < slice.length; i += step) tickColumns.set(i, (i + 1) + ' / span 1');
+    tickColumns.set(slice.length - 1, slice.length + ' / span 1');
   }
 
   let selectedCell = null;
@@ -3981,14 +4215,15 @@ function renderActivityView() {
     if (item.index === activityState.selectedIndex) selectedCell = cell;
     if (count > 0) latestWriteCell = cell;
 
-    if (tickIndices.has(i)) {
+    if (tickColumns.has(i)) {
       const pct = slice.length === 1 ? 50 : ((i + 0.5) / slice.length) * 100;
       const formatTick = slice.length > 60
         ? () => overviewFormats[language].month.format(date)
         : () => overviewFormats[language].monthDay.format(date);
-      const cls = 'activity-tick' + (pct < 4 ? ' edge-start' : pct > 94 ? ' edge-end' : '');
-      const tick = node('span', formatTick, cls);
-      tick.style.left = pct.toFixed(2) + '%';
+      const cls = 'activity-tick' + (slice.length > 60 ? ' month-tick' : pct < 4 ? ' edge-start' : pct > 94 ? ' edge-end' : '');
+      const tick = node('span', undefined, cls);
+      tick.append(node('span', formatTick));
+      tick.style.gridColumn = tickColumns.get(i);
       xaxis.append(tick);
     }
   }
@@ -4701,11 +4936,10 @@ async function loadOverview() {
 }
 
 async function openMemoryFilter(status, source = null) {
-  for (const id of ['source','agent','project','tier','memory-class']) $(id).value = '*';
-  $('memory-filter').value = '';
+  await switchTab('memories', false);
+  resetMemoryFilters();
   $('lifecycle').value = status;
   if (source !== null) setFilterValue('source', sourceOptionValue(source), source || msg('sourceUnknown'));
-  await switchTab('memories', false);
   return loadMemories(true);
 }
 $('refresh-overview').onclick = loadOverview;

@@ -2,7 +2,10 @@
 """No live credentials or network required."""
 
 import json
+import socket
 import ssl
+from concurrent.futures import Future
+from threading import Event, current_thread
 from unittest.mock import patch
 from uuid import UUID
 
@@ -18,6 +21,7 @@ from jiuwen_memory.config.config_source_impl.dict_config_source import DictConfi
 
 pytestmark = pytest.mark.unit
 
+MODULE = "jiuwen_memory.common.embedder.embedder_impl.http_json_embedder"
 URL = "https://gateway.invalid:8443/v2/encode"
 PARAMS = {
     "embedder_base_url": URL,
@@ -26,8 +30,12 @@ PARAMS = {
     "embedder_model": "example-v1",
     "api_key_header": "X-Token",
     "headers": {"X-Client": "TEST"},
-    "body": {"task": "search"},
-    "fields": {"text": "sentence", "model": "engine", "request_id": "trace"},
+    "request_template": {
+        "sentence": {"$var": "text"},
+        "engine": {"$var": "model"},
+        "trace": {"$var": "request_id"},
+        "task": "search",
+    },
     "success": {"path": ["meta", "code"], "equals": 200},
     "response": {
         "path": ["result", "values"],
@@ -47,9 +55,7 @@ def response(answer, status=200):
 
 @pytest.fixture
 def conn():
-    with patch(
-        "jiuwen_memory.common.embedder.embedder_impl.http_json_embedder.HTTPSConnection"
-    ) as c:
+    with patch(f"{MODULE}.HTTPSConnection") as c:
         resp = c.return_value.getresponse.return_value
         resp.status = 200
         resp.read.return_value = response("[[0.1, -1.5E-4]]")
@@ -78,8 +84,11 @@ def test_single_text_gateway_from_yaml(conn):
             params:
               api_key_header: api_key
               headers: {client_id: DEMO}
-              body: {operation: search}
-              fields: {text: utterance, model: model, request_id: requestId}
+              request_template:
+                operation: search
+                utterance: {$var: text}
+                model: {$var: model}
+                requestId: {$var: request_id}
               success: {path: [status], equals: 200}
               response: {path: [data, answer], decode_json_string: true, unwrap_single_row: true}
         """,
@@ -104,6 +113,114 @@ def test_single_text_gateway_from_yaml(conn):
     body = json.loads(raw)
     assert UUID(body.pop("requestId")).version == 4
     assert body == {"model": "example-v2", "operation": "search", "utterance": "hi"}
+
+
+def test_nested_arrays_and_repeated_variables_from_yaml(conn):
+    cfg = Config.from_yaml_str(
+        """
+        embedder:
+          default:
+            target: http_json
+            params:
+              embedder_base_url: https://gateway.invalid/encode
+              embedder_api_key: test-only
+              embedder_dim: 2
+              embedder_model: example-v1
+              request_template:
+                content:
+                  parts:
+                    - {type: document, text: {$var: text}}
+                    - {engine: {$var: model}, id: {$var: request_id}}
+                meta: {trace: {$var: request_id}, copy: {$var: text}}
+              response: {path: [result, values], unwrap_single_row: true}
+        """
+    )
+    emb = EmbedderProducer.build_named("default", cfg.context())
+    client = conn.return_value
+    client.getresponse.return_value.read.side_effect = [response([[1, 2]]), response([[3, 4]])]
+    texts = ['中文 "quote"\n${input} {"$var":"model"}', "second"]
+    assert emb.embed(texts) == [[1, 2], [3, 4]]
+    ids = set()
+    for call, text in zip(client.request.call_args_list, texts, strict=True):
+        body = json.loads(call.args[2])
+        trace = body["meta"]["trace"]
+        assert UUID(trace).version == 4
+        ids.add(trace)
+        assert body["meta"]["copy"] == text
+        assert body["content"]["parts"] == [
+            {"type": "document", "text": text},
+            {"engine": "example-v1", "id": trace},
+        ]
+    assert len(ids) == 2
+
+
+@pytest.mark.parametrize(
+    ("params", "expected", "payload", "header"),
+    [
+        (
+            """
+              request_template: {input: {$var: text}, model: {$var: model}, normalize: true}
+              success: {path: [status], equals: SUCCESS}
+              response: {path: [data, 0, embedding]}
+            """,
+            {"input": "hi", "model": "demo", "normalize": True},
+            {"status": "SUCCESS", "data": [{"embedding": [1, 2]}]},
+            "X-API-Key",
+        ),
+        (
+            """
+              api_key_header: Authorization
+              request_template:
+                model: {$var: model}
+                input: {texts: [{$var: text}]}
+                parameters: {normalize: true, text_type: document}
+              success: {path: [code], equals: 0}
+              response: {path: [output, embeddings, 0, embedding]}
+            """,
+            {
+                "model": "demo",
+                "input": {"texts": ["hi"]},
+                "parameters": {"normalize": True, "text_type": "document"},
+            },
+            {"code": 0, "output": {"embeddings": [{"index": 0, "embedding": [1, 2]}]}},
+            "Authorization",
+        ),
+    ],
+    ids=["data-array", "nested-input"],
+)
+def test_request_and_response_shapes_from_yaml(conn, params, expected, payload, header):
+    cfg = Config.from_yaml_str(
+        f"""
+        globals:
+          embedder_base_url: {URL}
+          embedder_api_key: test-only
+          embedder_model: demo
+          embedder_dim: 2
+        embedder:
+          default:
+            target: http_json
+            params:
+{params}
+        """
+    )
+    emb = EmbedderProducer.build_named("default", cfg.context())
+    client = conn.return_value
+    client.getresponse.return_value.read.return_value = json.dumps(payload).encode()
+    assert emb.embed_query("hi") == [1.0, 2.0]
+    assert json.loads(client.request.call_args.args[2]) == expected
+    assert client.request.call_args.args[3][header] == "test-only"
+
+
+def test_template_snapshot_and_depth_boundary(conn):
+    template = {"a.b": [{"b": [{"c": [{"d": [{"$var": "text"}]}]}]}]}
+    emb = build(request_template=template, response={"path": ["result", "values", 1]})
+    template["a.b"].clear()
+    client = conn.return_value
+    client.getresponse.return_value.read.return_value = response([None, [1, 2]])
+    assert emb.embed_query("hello") == [1, 2]
+    assert json.loads(client.request.call_args.args[2]) == {
+        "a.b": [{"b": [{"c": [{"d": ["hello"]}]}]}]
+    }
 
 
 def test_gateway_round_trip_and_order(conn):
@@ -175,12 +292,17 @@ def test_no_partial_results_or_error_payloads(conn, raw):
     assert conn.return_value.request.call_count == 2
 
 
-def test_numeric_and_boolean_body_fields_keep_their_types(conn):
-    body = {"scale": 0.5, "count": 3, "normalize": False}
-    build(body=body).embed_query("test")
+def test_json_constants_and_root_array_without_id_generation(conn):
+    options = {"scale": 0.5, "count": 3, "normalize": False, "comment": "", "other": None}
+    template = [{"text": {"$var": "text"}, "options": options}]
+    with patch("jiuwen_memory.common.embedder.embedder_impl.http_json_embedder.uuid4") as uuid:
+        build(request_template=template, embedder_model="").embed_query("test")
+    uuid.assert_not_called()
     payload = json.loads(conn.return_value.request.call_args.args[2])
-    assert payload["normalize"] is False
-    assert payload["count"] == 3 and payload["scale"] == 0.5
+    assert payload == [{"text": "test", "options": options}]
+    assert payload[0]["options"]["normalize"] is False
+    assert isinstance(payload[0]["options"]["count"], int)
+    assert template[0]["text"] == {"$var": "text"}
 
 
 def test_mismatch_never_pads_or_truncates(conn):
@@ -213,10 +335,25 @@ def test_mismatch_never_pads_or_truncates(conn):
         {"api_key_header": "content-length"},
         {"api_key_header": "X-Key\n"},
         {"api_key_header": ""},
-        {"fields": {"model": "engine"}},
-        {"fields": {"text": "q", "extra": "other"}},
-        {"fields": {"text": "q", "request_id": "q"}},
-        {"fields": {"text": "task"}},
+        {"fields": {"text": "input"}},
+        {"body": {"task": "search"}},
+        {"request_template": None},
+        {"request_template": {}},
+        {"request_template": []},
+        {"request_template": {"x": "$var: text"}},
+        {"request_template": {"x": {"$var": "model"}}},
+        {"request_template": {"x": {"$var": "text", "extra": True}}},
+        {"request_template": [{"$var": "text"}, {"$var": ["model"]}]},
+        {"request_template": [{"$var": "text"}, {"$var": "api_key"}]},
+        {"request_template": [{"$var": "text"}, {"$var": "texts"}]},
+        {"request_template": [{"$var": "text"}, {"$var": "env.SECRET"}]},
+        {"request_template": [{"$var": "text"}, {"$var": "text.upper()"}]},
+        {"request_template": {1: {"$var": "text"}}},
+        {"request_template": [[[[[[[[[{"$var": "text"}]]]]]]]]]},
+        {"request_template": [{"$var": "text"}, {"n": float("inf")}]},
+        {"request_template": [{"$var": "text"}, float("nan")]},
+        {"request_template": [{"$var": "text"}, b"bytes"]},
+        {"request_template": [{"$var": "text"}, (1, 2)]},
         {"success": {"path": ["code"]}},
         {"response": {"path": "result.values"}},
         {"response": {"path": [True]}},
@@ -226,8 +363,6 @@ def test_mismatch_never_pads_or_truncates(conn):
         {"embedder_api_key": "mock-secret\n"},
         {"headers": {"X-Client": " untrimmed"}},
         {"headers": {"X-Client": "非 ASCII"}},
-        {"body": {"task": ""}},
-        {"body": {"scale": float("inf")}},
         {"embedder_dim": "１２"},
         {"embedder_dim": "1234567890"},
         {"embedder_dim": 0},
@@ -273,7 +408,206 @@ def test_connect_retry_only(conn):
     assert "mock-secret" not in str(exc.value)
     assert client.connect.call_count == client.close.call_count == 2
     client.request.assert_called_once()
-    client.sock.settimeout.assert_called_once_with(20)
+    send, receive = (args.args[0] for args in client.sock.settimeout.call_args_list)
+    assert 0 < receive <= send <= 20
+
+
+def test_deadline_includes_connect_retries_and_each_io_phase(conn):
+    client = conn.return_value
+    with patch(f"{MODULE}.monotonic", return_value=0.0) as clock:
+
+        def connect():
+            clock.return_value += 1
+            if client.connect.call_count == 1:
+                raise TimeoutError
+
+        def send(*args):
+            clock.return_value += 1
+
+        def receive():
+            clock.return_value += 1
+            return client.getresponse.return_value
+
+        client.connect.side_effect = connect
+        client.request.side_effect = send
+        client.getresponse.side_effect = receive
+        build(embedder_max_retries=1, embedder_timeout=5).embed_query("hi")
+    assert [c.kwargs["timeout"] for c in conn.call_args_list] == [5, 4]
+    assert [c.args[0] for c in client.sock.settimeout.call_args_list] == [3, 2, 1]
+    client.request.assert_called_once()
+
+
+def test_expired_connect_cannot_send_or_retry(conn):
+    client = conn.return_value
+    connected, release, closed = Event(), Event(), Event()
+
+    def connect():
+        connected.set()
+        assert release.wait(2)
+
+    def expire(timeout):
+        assert connected.wait(2)
+        clock.return_value = 6
+        raise TimeoutError
+
+    client.connect.side_effect = connect
+    client.close.side_effect = closed.set
+    with (
+        patch(f"{MODULE}.monotonic", return_value=0.0) as clock,
+        patch.object(Future, "result", side_effect=expire),
+    ):
+        try:
+            with pytest.raises(BackendError, match="timed out"):
+                build(embedder_timeout=5, embedder_max_retries=2).embed_query("hi")
+        finally:
+            release.set()
+            assert closed.wait(2)
+    client.connect.assert_called_once()
+    client.request.assert_not_called()
+
+
+def test_batch_reuses_worker_and_runtime_closes_it(conn):
+    callbacks = []
+    ctx = AssemblyContext()
+    ctx.register_close = callbacks.append
+    with patch(f"{MODULE}._MAX_IN_FLIGHT", 2):
+        model = EmbedderProducer.build("http_json", PARAMS, ctx)
+    workers = set()
+
+    def connected():
+        workers.add(current_thread())
+
+    conn.return_value.connect.side_effect = connected
+    try:
+        assert model.embed(["sample"] * 32) == [[0.1, -0.00015]] * 32
+        assert 1 <= len(workers) <= 2
+    finally:
+        (close,) = callbacks
+        close()
+    for worker in workers:
+        worker.join(2)
+        assert not worker.is_alive()
+    with pytest.raises(BackendError, match="unavailable"):
+        model.embed_query("after close")
+    assert conn.return_value.request.call_count == 32
+
+
+def test_repeated_connect_timeouts_bound_work_and_recover(conn):
+    client = conn.return_value
+    started, release = Event(), Event()
+    workers, finished = [], []
+
+    def connect():
+        workers.append(current_thread())
+        started.set()
+        assert release.wait(3)
+
+    def expire(future, timeout):
+        assert started.wait(2)
+        done = Event()
+        future.add_done_callback(lambda _: done.set())
+        finished.append(done)
+        clock.return_value += timeout + 1
+        raise TimeoutError
+
+    client.connect.side_effect = connect
+    with patch(f"{MODULE}._MAX_IN_FLIGHT", 2):
+        model = build(embedder_timeout=5)
+    try:
+        with patch(f"{MODULE}.monotonic", return_value=0.0) as clock:
+            with patch.object(Future, "result", autospec=True, side_effect=expire):
+                for _ in range(2):
+                    started.clear()
+                    with pytest.raises(BackendError, match="timed out"):
+                        model.embed_query("blocked")
+                # 调用已超时，底层连接尚未退出，后续请求不能继续入队。
+                for _ in range(10):
+                    with pytest.raises(BackendError, match="capacity"):
+                        model.embed_query("excess")
+            assert len(set(workers)) == 2
+            release.set()
+            assert all(done.wait(2) for done in finished)
+            assert client.close.call_count == 2
+            client.request.assert_not_called()
+            assert model.embed_query("recovered") == [0.1, -0.00015]
+            assert len(set(workers)) == 2
+            client.request.assert_called_once()
+    finally:
+        release.set()
+        model.close()
+        for worker in set(workers):
+            worker.join(2)
+            assert not worker.is_alive()
+
+
+def test_slow_chunks_exceed_total_deadline(conn):
+    client = conn.return_value
+    with patch(f"{MODULE}.monotonic", return_value=0.0) as clock:
+
+        def slow_read(limit):
+            # 每段只耗时 2 秒，均低于 5 秒的 socket 超时，完整响应却需要 6 秒。
+            chunks = []
+            for part in (b'{"meta":{"code":200},', b'"result":', b'{"values":[1,2]}}'):
+                clock.return_value += 2
+                chunks.append(part)
+            return b"".join(chunks)
+
+        client.getresponse.return_value.read.side_effect = slow_read
+        with pytest.raises(BackendError, match="timed out"):
+            build(embedder_max_retries=2, embedder_timeout=5).embed(["one", "two"])
+    client.request.assert_called_once()
+
+
+def test_timeout_interrupts_blocked_read_after_connection_handoff(conn):
+    reading, release, closed = Event(), Event(), Event()
+    client = conn.return_value
+    sock = client.sock
+
+    def read(limit):
+        client.sock = None  # Connection: close 时连接已交给响应对象
+        reading.set()
+        assert release.wait(2)
+        return b""
+
+    def wait_for_timeout(timeout):
+        assert reading.wait(2)
+        raise TimeoutError
+
+    def shutdown(how):
+        assert how == socket.SHUT_RDWR
+        release.set()
+
+    client.getresponse.return_value.read.side_effect = read
+    client.close.side_effect = closed.set
+    sock.shutdown.side_effect = shutdown
+    with patch.object(Future, "result", side_effect=wait_for_timeout):
+        with pytest.raises(BackendError, match="timed out"):
+            build().embed_query("hi")
+    assert closed.wait(2)
+    sock.shutdown.assert_called_once()
+    client.getresponse.return_value.close.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "address", ["https://other.invalid/path", "https://gateway.invalid:8443/v2/encode/new"]
+)
+def test_source_cannot_override_address_at_assembly(conn, address):
+    ctx = AssemblyContext()
+    source = DictConfigSource({"embedder.base_url": address})
+    ConfigSourceProducer.put("default", source, ctx=ctx)
+    with pytest.raises(ValidationError, match="gateway") as exc:
+        EmbedderProducer.build("http_json", PARAMS, ctx)
+    assert "mock-secret" not in str(exc.value)
+    conn.assert_not_called()
+
+
+def test_skip_requires_explicit_address_even_if_source_supplies_one(conn):
+    ctx = AssemblyContext()
+    ConfigSourceProducer.put("default", DictConfigSource({"embedder.base_url": URL}), ctx=ctx)
+    params = {**PARAMS, "embedder_base_url": None, "skip_tls_verify": True}
+    with pytest.raises(ValidationError, match="HTTPS"):
+        EmbedderProducer.build("http_json", params, ctx)
+    conn.assert_not_called()
 
 
 def test_rotate_key_but_never_send_to_changed_url(conn):
@@ -298,7 +632,7 @@ def test_other_gateway_without_model_id_or_business_status(conn):
         embedder_base_url=URL,
         embedder_dim=2,
         embedder_api_key="token",
-        fields={"text": "input"},
+        request_template={"input": {"$var": "text"}},
         response={"path": ["items", 0, "embedding"]},
     )
     emb = EmbedderProducer.build("http_json", params, AssemblyContext())
@@ -321,6 +655,7 @@ def test_root_vector_strict_by_default(conn, raw):
     )
     conn.return_value.getresponse.return_value.read.side_effect = [b"[3,4]", raw]
     assert emb.embed_query("hi") == [3.0, 4.0]
+    assert json.loads(conn.return_value.request.call_args.args[2]) == {"text": "hi"}
     with pytest.raises(BackendError):
         emb.embed_query("hi")
 

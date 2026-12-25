@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""真实 Core / SDK 与内存 HTTP 传输，测试不需要网关或真实密钥。"""
+"""真实 Anthropic SDK 与内存 HTTP 传输，测试不需要网关或真实密钥。"""
 
 import importlib
 import json
@@ -26,18 +26,7 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture
 def gateway(monkeypatch, request):
-    pytest.importorskip("openjiuwen")
     sdk = pytest.importorskip("anthropic")
-    from openjiuwen.core.foundation.llm.model_clients.anthropic_model_client import (
-        AnthropicModelClient,
-    )
-    from openjiuwen.core.runner.callback.framework import AsyncCallbackFramework
-
-    # 使用独立的 Core 回调实例，不在单测进程启动 Runner 和持久化服务。
-    framework = AsyncCallbackFramework()
-    monkeypatch.setattr(
-        "openjiuwen.core.runner.callback.utils.get_callback_framework", lambda: framework
-    )
     http = importlib.import_module(
         sdk.DefaultAsyncHttpxClient.__bases__[0].__module__.split(".", 1)[0]
     )
@@ -55,8 +44,13 @@ def gateway(monkeypatch, request):
 
     async def send(self, request):
         state.requests.append(request)
+        if state.status == "retry_once":
+            state.status = 200
+            return http.Response(503, headers={"retry-after-ms": "1"}, json={})
         if state.status == "timeout":
             raise http.ReadTimeout("slow model", request=request)
+        if state.status == "html":
+            return http.Response(200, text="not a message")
         if state.status != 200:
             return http.Response(
                 state.status,
@@ -72,7 +66,7 @@ def gateway(monkeypatch, request):
     state.expected_headers = headers
     monkeypatch.setenv("TEST_GATEWAY_HEADERS", json.dumps(headers))
     model = LlmProducer.build(
-        "agent_core",
+        "anthropic",
         {
             **({"llm_headers_env": "TEST_GATEWAY_HEADERS"} if headers else {}),
             "client_provider": "Anthropic",
@@ -84,10 +78,6 @@ def gateway(monkeypatch, request):
         AssemblyContext(),
     )
     state.model = model
-    from jiuwen_memory.common.llm.llm_impl._core_messages import _MemoryMessagesClient
-
-    assert issubclass(_MemoryMessagesClient, AnthropicModelClient)
-    assert _MemoryMessagesClient.__client_name__ is None
     try:
         yield state
     finally:
@@ -126,10 +116,9 @@ def test_sdk_environment_cannot_override_instance_auth(gateway, monkeypatch, nam
         gateway.model.generate("hi")
     assert not gateway.requests
     assert "hidden" not in str(error.value)
-    monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", "X-Route: sample")
+    monkeypatch.delenv("ANTHROPIC_CUSTOM_HEADERS")
     gateway.model.health()
     (request,) = gateway.requests
-    assert request.headers["x-route"] == "sample"
     assert (request.headers.get_list("x-api-key"), request.headers.get_list("authorization")) in (
         (["dummy"], []),
         ([], ["Bearer dummy"]),
@@ -159,10 +148,10 @@ def test_status_without_response_body_or_redirect(gateway, status, caplog):
     assert len(gateway.requests) == 1
     assert err.value.upstream_status == status
     assert err.value.retryable == (status in (429, 500))
-    assert "sensitive-body" not in str(err.value) + caplog.text
+    assert "sensitive-body" not in str(err.value) + str(err.value.__cause__) + caplog.text
 
 
-def test_wrapped_timeout(gateway):
+def test_sdk_timeout(gateway):
     gateway.status = "timeout"
     with pytest.raises(LLMTimeoutError):
         gateway.model.generate("test")
@@ -181,7 +170,7 @@ def test_wrapped_timeout(gateway):
 )
 def test_invalid_url(gateway, url):
     with pytest.raises(ValidationError):
-        LlmProducer.build("agent_core", {"llm_base_url": url}, AssemblyContext())
+        LlmProducer.build("anthropic", {"llm_base_url": url}, AssemblyContext())
     assert not gateway.requests
 
 
@@ -243,7 +232,7 @@ def test_no_text_is_not_an_empty_extraction(gateway, content):
 
 
 @pytest.mark.parametrize("suffix", ["/", "/v1", "/v1/messages"])
-def test_endpoint_rotation_stays_with_named_instance(gateway, suffix):
+def test_endpoint_rotation_stays_with_named_instance(gateway, suffix, monkeypatch):
     from jiuwen_memory.config.config_source import ConfigSourceProducer
     from jiuwen_memory.config.config_source_impl.dict_config_source import DictConfigSource
 
@@ -251,7 +240,7 @@ def test_endpoint_rotation_stays_with_named_instance(gateway, suffix):
         {
             "llm": {
                 "alt": {
-                    "target": "agent_core",
+                    "target": "anthropic",
                     "params": {"llm_model": "sample", "llm_api_key": "dummy"},
                 }
             }
@@ -274,12 +263,128 @@ def test_endpoint_rotation_stays_with_named_instance(gateway, suffix):
             or req.headers.get("authorization") == "Bearer rotated"
         )
         assert json.loads(req.content)["model"] == "replacement"
+        # 同一实例能无头换址，但不能把运行期间新增的进程头发到晚绑定地址。
+        monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", "X-Route: sample")
+        with pytest.raises(ValidationError, match="gateway"):
+            model.generate("hi")
+        monkeypatch.delenv("ANTHROPIC_CUSTOM_HEADERS")
         source.put("llm.alt.base_url", "http://invalid.example")
         with pytest.raises(ValidationError):
             model.generate("hi")
         assert len(gateway.requests) == 2
     finally:
         model.close()
+
+
+def test_gateway_verification_is_scoped_and_reversible(gateway, monkeypatch):
+    from anthropic import DefaultAsyncHttpxClient
+
+    seen = []
+    init = DefaultAsyncHttpxClient.__init__
+
+    def record(self, *args, **kwargs):
+        seen.append(kwargs["verify"])
+        init(self, *args, **kwargs)
+
+    monkeypatch.setattr(DefaultAsyncHttpxClient, "__init__", record)
+
+    def invoke(params):
+        ctx = Config.from_dict(
+            {
+                "globals": {
+                    "llm_base_url": "https://gateway.example/prefix/v1/",
+                    "llm_api_key": "dummy",
+                    "llm_model": "sample",
+                    "skip_tls_verify": True,
+                },
+                "llm": {"alt": {"target": "anthropic", "params": params}},
+            }
+        ).context()
+        model = LlmProducer.build_named("alt", ctx)
+        try:
+            model.health()
+            assert model.generate("hi") == "OK"
+        finally:
+            model.close()
+
+    invoke({"llm_ssl_verify": False})
+    with pytest.warns(RuntimeWarning, match="skip_tls_verify"):
+        invoke({"skip_tls_verify": True, "llm_ssl_verify": True})
+    invoke({"skip_tls_verify": False})
+    assert seen == [True, True, False, False, True, True]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "AnThRoPiC-VeRsIoN: 1999-01-01",
+        "HOST: other.invalid",
+        "Content-Length: 7",
+        "Transfer-Encoding: chunked",
+        "Proxy-Authorization: other",
+        "Connection: upgrade",
+        "X-Route: a\nx-route: b",
+        "X-Route: a\nX-Route: b",
+        "bad name: x",
+        "X-Route: a\rb",
+        "X-Route: a\x01b",
+        "bad line",
+        "X-Route: a\n extra",
+        "X-Route: 值",
+        "X-Route: ",
+    ],
+)
+def test_invalid_sdk_headers_fail_before_send(gateway, monkeypatch, raw):
+    monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", raw)
+    with pytest.raises(ValidationError):
+        gateway.model.generate("hi")
+    assert not gateway.requests
+
+
+def test_only_bound_credentials_sent_even_with_host_token(gateway, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "host-only-token")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "host-only-key")
+    monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", "X-Route: sample")
+    gateway.model.health()
+    gateway.model.generate("test")
+    for req in gateway.requests:
+        assert req.headers["x-route"] == "sample"
+        assert (req.headers.get_list("x-api-key"), req.headers.get_list("authorization")) in (
+            (["dummy"], []),
+            ([], ["Bearer dummy"]),
+        )
+
+
+def test_usage_and_system_blocks(gateway):
+    from jiuwen_memory.common.llm.base import ChatUsage, chat_usage
+
+    stats = ChatUsage()
+    token = chat_usage.set(stats)
+    try:
+        gateway.model.chat(
+            [
+                ChatMessage(role="system", content="one"),
+                ChatMessage(role="system", content="two"),
+                ChatMessage(content="hi"),
+                ChatMessage(role="assistant", content="hello"),
+                ChatMessage(content="test"),
+            ]
+        )
+    finally:
+        chat_usage.reset(token)
+    body = json.loads(gateway.requests[0].content)
+    assert [item["text"] for item in body["system"]] == ["one", "two"]
+    assert [m["role"] for m in body["messages"]] == ["user", "assistant", "user"]
+    assert (stats.input_tokens, stats.output_tokens, stats.finish_reason) == (5, 1, "stop")
+
+
+@pytest.mark.parametrize("status", [200, "html"])
+def test_invalid_message_is_service_error(gateway, status):
+    gateway.status = status
+    gateway.reply.pop("content")
+    with pytest.raises(LLMServiceError) as error:
+        gateway.model.generate("test")
+    assert not error.value.retryable
 
 
 def test_gateway_headers_are_instance_scoped(gateway, monkeypatch, caplog):
@@ -297,9 +402,9 @@ def test_gateway_headers_are_instance_scoped(gateway, monkeypatch, caplog):
                 "llm_headers_env": "TEST_TEAM_A",
             },
             "llm": {
-                "a": {"target": "agent_core", "params": {"llm_headers_env": "TEST_TEAM_A"}},
-                "b": {"target": "agent_core", "params": {"llm_headers_env": "TEST_TEAM_B"}},
-                "plain": {"target": "agent_core"},
+                "a": {"target": "anthropic", "params": {"llm_headers_env": "TEST_TEAM_A"}},
+                "b": {"target": "anthropic", "params": {"llm_headers_env": "TEST_TEAM_B"}},
+                "plain": {"target": "anthropic"},
             },
         }
     ).context()
@@ -336,37 +441,78 @@ def test_gateway_headers_are_instance_scoped(gateway, monkeypatch, caplog):
             model.close()
 
 
-def test_gateway_verification_is_scoped_and_reversible(gateway, monkeypatch):
-    from jiuwen_memory.common.llm.llm_impl._core_messages import _ResponseClient
+@pytest.mark.parametrize("gateway", [{"X-Tenant": "team"}], indirect=True)
+def test_sdk_headers_cannot_duplicate_instance_field(gateway, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", "x-TENANT: other")
+    with pytest.raises(ValidationError, match="Duplicate"):
+        gateway.model.generate("hi")
+    assert not gateway.requests
+    monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", "X-Route: sample")
+    gateway.model.health()
+    (request,) = gateway.requests
+    assert request.headers["x-tenant"] == "team"
+    assert request.headers["x-route"] == "sample"
 
-    seen = []
-    init = _ResponseClient.__init__
 
-    def record(self, *args, **kwargs):
-        seen.append(kwargs["verify"])
-        init(self, *args, **kwargs)
+@pytest.mark.parametrize("target", ["anthropic", "agent_core"])
+def test_api_key_mode_tracks_credentials_across_retries(gateway, monkeypatch, target, caplog):
+    from jiuwen_memory.config.config_source import ConfigSourceProducer
+    from jiuwen_memory.config.config_source_impl.dict_config_source import DictConfigSource
 
-    monkeypatch.setattr(_ResponseClient, "__init__", record)
-
-    def invoke(params):
-        ctx = Config.from_dict({
-            "globals": {
-                "llm_base_url": "https://gateway.example/prefix/v1/",
-                "llm_api_key": "dummy",
-                "llm_model": "sample",
-                "skip_tls_verify": True,
-            },
-            "llm": {"alt": {"target": "agent_core", "params": params}},
-        }).context()
-        model = LlmProducer.build_named("alt", ctx)
-        try:
+    monkeypatch.setenv("TEST_ROUTE", '{"X-Tenant":"team","session_token":"test-session"}')
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "host-only-token")
+    params = {
+        "llm_model": "sample",
+        "llm_api_key": "initial-key",
+        "llm_base_url": "https://gateway.example/prefix/v1",
+        "llm_headers_env": "TEST_ROUTE",
+        "llm_auth_mode": "x_api_key",
+        "llm_max_retries": 1,
+    }
+    ctx = Config.from_dict({"llm": {"alt": {"target": target, "params": params}}}).context()
+    source = DictConfigSource({})
+    ConfigSourceProducer.put("default", source, ctx=ctx)
+    model = LlmProducer.build_named("alt", ctx)
+    try:
+        with caplog.at_level("DEBUG", logger="anthropic._base_client"):
             model.health()
-            assert model.generate("hi") == "OK"
-        finally:
-            model.close()
+            source.put("llm.alt.api_key", "rotated-key")
+            gateway.status = "retry_once"
+            assert model.generate("hi", llm_auth_mode="sdk") == "OK"
+            gateway.status = 401
+            with pytest.raises(LLMServiceError) as error:
+                model.generate("hi")
+            assert error.value.upstream_status == 401
+    finally:
+        model.close()
+    expected = ["initial-key", "rotated-key", "rotated-key", "rotated-key"]
+    for req, key in zip(gateway.requests, expected, strict=True):
+        assert str(req.url) == "https://gateway.example/prefix/v1/messages"
+        assert req.headers.get_list("x-api-key") == [key]
+        assert "authorization" not in req.headers
+        assert req.headers["x-tenant"] == "team"
+        assert req.headers["session_token"] == "test-session"
+    assert not any(value in caplog.text for value in (*expected, "test-session", "host-only-token"))
 
-    invoke({"llm_ssl_verify": False})
-    with pytest.warns(RuntimeWarning, match="skip_tls_verify"):
-        invoke({"skip_tls_verify": True, "llm_ssl_verify": True})
-    invoke({"skip_tls_verify": False})
-    assert seen == [True, True, False, False, True, True]
+
+@pytest.mark.parametrize(
+    "pairs",
+    [
+        [],
+        [("authorization", "Bearer other")],
+        [("X-Api-Key", "other")],
+        [("Authorization", "Bearer sample"), ("X-Api-Key", "sample")],
+        [("Authorization", "Bearer sample"), ("authorization", "Bearer sample")],
+        [("X-Api-Key", "sample"), ("x-api-key", "sample")],
+    ],
+)
+def test_api_key_mode_rejects_unexpected_credentials(pairs):
+    sdk = pytest.importorskip("anthropic")
+    http = importlib.import_module(
+        sdk.DefaultAsyncHttpxClient.__bases__[0].__module__.split(".", 1)[0]
+    )
+    from jiuwen_memory.common.llm.llm_impl._anthropic_messages import _api_key_auth
+
+    with pytest.raises(ValidationError) as error:
+        _api_key_auth("sample")(SimpleNamespace(headers=http.Headers(pairs)))
+    assert "other" not in str(error.value) and "sample" not in str(error.value)

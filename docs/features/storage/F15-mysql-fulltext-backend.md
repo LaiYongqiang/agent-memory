@@ -1,4 +1,4 @@
-# F14 — MySQL / MariaDB 全文检索后端
+# F15 — MySQL / MariaDB 全文检索后端
 
 | 项 | 值 |
 | --- | --- |
@@ -25,10 +25,11 @@
 所以候选范围内的排序可能漏掉全量排序的靠前文档。共享表下，数据库相关度仍受
 表级全文统计影响。相关度相同的候选按 id 和五维 Scope 升序截断；应用重排得分和 id 均相同时保留候选顺序。点查、更新、删除、unit ID 反查精确匹配五维 Scope。检索遵循
 公共 Scope 规则，省略 session 可以查询同一父范围的子记录。接入鉴权由上层负责。
-候选重排和截断保留对应行的五维 Scope，`recall` 和 `search` 均回传实际写入 Scope。
-关闭 metadata 仍可据此区分不同会话的同名记录，无需调整表或重建索引。
+同一父范围下不同会话的同名记录可以同时命中。`search` 和 `recall` 沿用公共返回类型，
+仅凭记录 id 无法区分其所属会话。跨会话归属需要各后端、候选归并和正文回读统一支持。
 
-MySQL 用原生 JSON，MariaDB 用带 JSON 检查的 LONGTEXT。MySQL 数组成员使用
+MySQL 用原生 JSON，MariaDB 用带 JSON 检查的 utf8mb4 LONGTEXT。
+JSON 检查只验证格式，无法保证列能保存中文等字符，因此建池时还要检查字符集。MySQL 数组成员使用
 `MEMBER OF`，MariaDB 展开顶层数组后按 `JSON_EQUALS` 比较。MariaDB 的数值
 等值和范围比较分别依赖 `JSON_EQUALS` 和 `JSON_NORMALIZE`：实测 MariaDB 把 JSON
 数字与整数字面量比较时折成整数参与，绝对值小于 1 的正数被截成 0（`1e-320` 与
@@ -52,7 +53,8 @@ MySQL 用原生 JSON，MariaDB 用带 JSON 检查的 LONGTEXT。MySQL 数组成�
 ## 验证与边界
 
 全文单测依托现有数据库客户端测试替身。隔离真库覆盖短词、Scope、JSON 数组直接
-成员、空 space、更新删除、错误索引、窄词列与词长错配。MariaDB 额外覆盖同名 CHECK
+成员、布尔与数值区分、大小写与尾随空格、缺字段及 JSON null 的否定谓词、
+嵌套逻辑、跨零数值范围、空 space、更新删除、错误索引、窄词列与词长错配。MariaDB 额外覆盖同名 CHECK
 的表级隔离及表级 DML 账号。两库分别校验两列字符集、词长上限和父范围中同分同 ID 记录的次序。集成运行需要 `MYSQL_TEST_DSN` 与 `MARIADB_TEST_DSN`。
 表级账户用例还要求 `MARIADB_TEST_ADMIN_DSN` 指向可创建临时用户的独立测试库。
 

@@ -1,11 +1,11 @@
-# F13 — MariaDB 原生向量精确检索
+# F14 — MariaDB 原生向量精确检索
 
 ## 元信息
 
 | 项 | 值 |
 |---|---|
-| 日期 | 2026-12-10 |
-| 影响范围 | `jiuwen_memory/storage/vector_impl/`、`jiuwen_memory/storage/types.py`、`docs/specs/S06-storage.md`、`docs/specs/S08-config.md`、[向量 DDL](../../../scripts/mariadb_vector_schema.sql)、[四端口配置](../../../examples/mariadb-vector.yml) |
+| 日期 | 2026-12-21 |
+| 影响范围 | `jiuwen_memory/storage/vector_impl/`、`docs/specs/S06-storage.md`、`docs/specs/S08-config.md`、[向量 DDL](../../../scripts/mariadb_vector_schema.sql)、[四端口配置](../../../examples/mariadb-vector.yml) |
 | 测试基线 | MariaDB 11.7.2 与 11.8.8 各通过 42 项向量真库集成测试（含 1 项与内存实现的公共契约），`KV_TEST_REQUIRE_DB=1` 严格模式下无跳过；MySQL Community 8.4.13 与 MariaDB 10.11.20 在执行任何 DDL 之前被拒绝。另有跨进程写入与向量召回验证 |
 | Refs | [Issue #414](https://gitcode.com/openJiuwen/agent-memory/issues/414)、[MR !537](https://gitcode.com/openJiuwen/agent-memory/merge_requests/537) |
 
@@ -37,7 +37,7 @@
 
 - **Scope 语义**：点查（`get`）、更新（`update`）和删除（`delete`）按完整五维 Scope + `id` 精确匹配，`unit_id` 反查也使用完整五维 Scope；搜索（`search` / `recall`）按有效 Scope 与 metadata 谓词收窄候选后计算距离，按 `distance ASC, id ASC` 与五维 Scope 升序截取 top-k。父范围查询下同一个 `id` 可在多个子 Scope 各有一行且距离相同，排序键带上五维 Scope 后，`LIMIT` 截断由语句决定，不依赖存储引擎的扫描顺序。
 - **元数据过滤**：`VectorQuery` 在入口统一规范化过滤树，MariaDB 编译器直接消费规范化结果。字符串比较区分大小写与尾随空格；数值范围比较保留超过 float64 精度的有效位；数组包含（`CONTAINS`）只匹配直接成员且严格区分 JSON 类型（如 `true` ≠ `1`）。
-- **回带写入 Scope**：`recall` 和 `search` 均返回命中行的五维 Scope，独立于 metadata 开关，分片按写入 Scope 和记录 ID 去重，召回直接使用每行 metadata，按写入 Scope 和 unit_id 取最高分。物化时核验真源归属，防止过期索引的分数转给另一会话；批读无法消歧的同名真源仍按 S06 省略。
+- **命中接口**：沿用 pgvector 的 ID、分数和可选元数据。COSINE 声明 `cosine`，供同批去重复核使用；L2 的距离变换不适用该优化。
 - **回带 metadata**：`search` 仅在 `VectorQuery.return_metadata=True` 时回传 metadata；`recall` 仅在 `output_fields` 包含 `"metadata"` 时在同一条 SQL 中查询并返回。
 - **字节精度与搬迁重试**：向量以 little-endian float32 原始字节读写，保证精确往返；split 搬迁重试按目标表的 float32 精度和带类型的 JSON 元数据判重，避免类型不同（如 `true` 与 `1`）被误判为同一记录。
 
@@ -58,7 +58,7 @@
 ## 验证
 
 - **真库集成测试**（配置 `MARIADB_TEST_DSN` 运行 [向量集成测试](../../../tests/integration/storage/test_mariadb_vector_integration.py)；权限用例另配 `MARIADB_TEST_ADMIN_DSN`，严格模式另设 `KV_TEST_DIALECT=mariadb` 与 `KV_TEST_REQUIRE_DB=1`）：
-  - 2026-12-20 在 MariaDB 11.8.8 严格模式下通过 43 项，新增同 ID 跨会话的原生检索、split 合并和 VectorRecaller 分数归属验证。
+  - 2026-12-21 收窄为与 pgvector 相同的命中接口，MariaDB 11.7.2 和 11.8.8 各通过 42 项，无跳过。用写入的元数据标记检查同 ID 的稳定截断。
   - 2026-12-19 在 !536 的候选提交之上复跑：MariaDB 11.7.2 与 11.8.8 各通过 **42 项**，严格模式下无跳过，两版各连跑三轮结果一致。42 项全部属于向量集成测试文件自身，含 1 项与内存实现的公共契约；KV 真库用例随 KV 代码归入 !536，不在本特性范围内。MariaDB 10.11.20 与 MySQL Community 8.4.13 上向量后端在执行任何 DDL 之前被拒绝。11.8.10 的 L2 结论来自 2026-12-10 的历史验证，本轮未复跑。
   - 覆盖点：默认内存与 MariaDB 公共契约、Python 独立核算过滤后 top-k 与分数、嵌套过滤单次规范化、数值/数组/类型区分、父 Scope 点操作隔离、多批次冲突整事务回滚、表级读写账号预建表装配与 `health()` 故障探测、split 搬迁重试冲突、同位置凭据轮换下的连接池生命周期、跨位置 DSN 轮换被拒绝、`StoreManager` 装配，以及同 `id` 跨子 Scope 的并列行在截断边界按主键序入选。该并列行用例对补排序键前的语句同样通过（InnoDB 按主键序扫描），它钉住的是行为而非语句；排序键本身由单测断言 SQL 文本。
 - **此前跨进程验证**：以 SQLite KV + 离线哈希嵌入 + MariaDB 11.8.8 向量端口运行两个独立进程，进程一经 `MemoryAPI` 写入后退出，进程二重新装配检索，确认全文召回为 0、向量召回命中同一 `id` 并从 SQLite 读回原文。
@@ -66,6 +66,8 @@
 - **离线单测与静态检查**：覆盖启用配置、L2 建库前拒绝、预建表约束、搬迁重试、健康检查以及元数据过滤编译；凭据轮换的连接池生命周期与跨位置轮换拒绝另有参数化用例（主机、端口、库名三种变化各一）。
 
 ## 已知遗留
+
+- **跨会话同 ID**：物理表按五维 Scope 隔离。公共召回接口按 ID 关联，无法区分同名真源时省略候选；过期索引也可能把高分转给另一会话的同名真源。完整归属校验留待公共检索链路统一处理。
 
 - **无向量索引的扫描成本**：精确排序耗时取决于过滤后候选行数、向量维度与并发度（层级查询可能覆盖多个子 Scope）；`COSINE` 检索还会对候选行做一次范数范围过滤以防御预建表残留零向量/极值向量。高并发或大候选集部署前需结合真实负载压测。
 - **数值范围与单行大小限制**：float32 量化后向量范数上限为 2⁶³，`COSINE` 下限为 2⁻⁶³；单条向量与 metadata 的编码总大小受服务端 `max_allowed_packet` 约束。

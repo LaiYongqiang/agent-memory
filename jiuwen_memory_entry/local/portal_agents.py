@@ -19,6 +19,13 @@ from urllib.parse import urlsplit, urlunsplit
 
 from jiuwen_memory.api import ConflictError, PermissionDeniedError, Scope, ValidationError
 from jiuwen_memory_entry.core.error_response import read_process_stderr
+from jiuwen_memory_entry.local._swarm import _check_connection
+from jiuwen_memory_entry.local._swarm_connections import (
+    _restore_clients,
+    _set_restore,
+    _suspend_clients,
+)
+from jiuwen_memory_entry.local.discovery import _WORKER_CLIENT
 from jiuwen_memory_entry.local.home import (
     DEFAULT_MODEL,
     MemoryHome,
@@ -33,6 +40,7 @@ from jiuwen_memory_entry.local.install import (
     Installation,
     _load_install,
     covered_instances,
+    current_mcp_config_matches,
     disconnect,
     install_instance_ref,
     lock_instances,
@@ -71,10 +79,10 @@ from jiuwen_memory_entry.local.scan import (
 
 logger = logging.getLogger(__name__)
 _WORKER_ACTIONS = {"scan", "sources", "enable", "connect", "verify", "disconnect"}
-_ACTIONS = (_WORKER_ACTIONS - {"sources"}) | {"status", "disable"}
+_ACTIONS = (_WORKER_ACTIONS - {"sources"}) | {"status", "disable", "retry_swarm", "set_restore"}
 _OWNER = "portal-operator"
 _INSTALL_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}")
-# A single connection can include a cold service start, reload and MCP handshake.
+# A single connection can include a service reload and MCP handshake.
 _WORKER_TIMEOUT = 180
 _AUTO_TIMEOUT = 900
 
@@ -108,23 +116,46 @@ def public_status(availability: str = "unbound") -> dict:
     )
 
 
-def portal_action(payload: dict) -> tuple[str, str]:
+def portal_action(payload: dict) -> tuple[str, str, bool, str]:
     if not isinstance(payload, dict):
         raise ValidationError("expected an Agent connections request")
     action = payload.get("action", "status")
     if not isinstance(action, str) or action not in _ACTIONS:
         raise ValidationError("unknown Agent connections action")
-    keys = {"action", "target"} if action in {"connect", "verify", "disconnect"} else {"action"}
+    targeted = {"connect", "verify", "disconnect", "set_restore"}
+    keys = {"action", "target"} if action in targeted else {"action"}
+    if action == "set_restore" or (action == "connect" and "swarm_restore" in payload):
+        keys.add("swarm_restore")
+        if not isinstance(payload.get("swarm_restore"), bool):
+            raise ValidationError("swarm_restore must be a boolean")
     if action in {"connect", "enable"}:
         keys.add("initialize")
         if "initialize" in payload and not isinstance(payload["initialize"], bool):
             raise ValidationError("initialize must be a boolean")
+    if action == "connect":
+        keys.add("replace")
+        keys.add("replacement_token")
+        if "replace" in payload and not isinstance(payload["replace"], bool):
+            raise ValidationError("replace must be a boolean")
     if payload.keys() - keys:
         raise ValidationError("unexpected Agent connections fields")
     target = payload.get("target", "")
     if "target" in keys and (not isinstance(target, str) or not 0 < len(target) <= 256):
         raise ValidationError("a client card target is required")
-    return action, target
+    replacement_requested = payload.get("replace", False)
+    token = payload.get("replacement_token", "")
+    if replacement_requested:
+        if not isinstance(token, str) or len(token) != 64:
+            raise ValidationError(
+                "replacement_token is required to replace an existing configuration"
+            )
+        if any(char not in "0123456789abcdef" for char in token):
+            raise ValidationError(
+                "replacement_token is required to replace an existing configuration"
+            )
+    if token and not replacement_requested:
+        raise ValidationError("replacement_token requires replace")
+    return action, target, replacement_requested, token
 
 
 def operator_url(home: MemoryHome, *, target_install_id: str = "", agent: str = "") -> str:
@@ -275,7 +306,9 @@ def _set_auto_connect(home, enabled, env):
 def _manage_install(home, action, target, http=None):
     # Find the ID in the private registry before using it in a filesystem path.
     for install in _installs(home):
-        if install.install_id != target or install.state != STATE_CONNECTED:
+        if install.install_id != target:
+            continue
+        if install.state != STATE_CONNECTED or install.swarm_pending:
             continue
         spec = HOSTS.get(install.host)
         if spec is None or spec.probe is None:
@@ -283,7 +316,9 @@ def _manage_install(home, action, target, http=None):
         covered = covered_instances(install)
         with lock_instances(home, covered):
             fresh = _load_install(home, target)
-            if not fresh or fresh.state != STATE_CONNECTED or covered_instances(fresh) != covered:
+            if not fresh or fresh.state != STATE_CONNECTED or fresh.swarm_pending:
+                break
+            if covered_instances(fresh) != covered:
                 break
             if action == "verify":
                 grant = load_scan_grant(home)
@@ -304,12 +339,21 @@ def _manage_install(home, action, target, http=None):
                 kept = http.disconnect(home, target) if http else disconnect(home, target)
             except ConflictError:
                 return {"issues": ["agent_import_busy"]}
+            if any(entry.cleanup_status == "incomplete" for entry in kept):
+                return {"issues": ["cleanup_incomplete"]}
             return {"issues": ["kept_changes"] if kept else []}
     return {"issues": ["target_changed"]}
 
 
 def run_action(
-    home: MemoryHome, action: str, target: str, http: HttpAgentTarget | None = None
+    home: MemoryHome,
+    action: str,
+    target: str,
+    http: HttpAgentTarget | None = None,
+    *,
+    replace_confirmed: bool = False,
+    replacement_token: str = "",
+    swarm_restore: bool = False,
 ) -> dict:
     """Only the worker mutates host configuration or applies saved host environment variables."""
     grant = load_scan_grant(home)
@@ -354,13 +398,13 @@ def run_action(
         save_snapshot(home, snapshot)
         chosen = candidates(home, report, grant)
     else:
-        chosen = [
-            r
-            for r in report.results
-            if r.state == "found" and probe_target(r.host, r.instance) == target
-        ]
+        chosen = [r for r in report.results if probe_target(r.host, r.instance) == target]
         if len(chosen) != 1:
             return {"snapshot": snapshot, "issues": ["target_changed"]}
+        if chosen[0].state != "found":
+            blocker = chosen[0].blocker or "client_not_installed"
+            issue = f"host_not_ready:{chosen[0].host}:{blocker}"
+            return {"snapshot": snapshot, "issues": [issue]}
     if http is not None and chosen:
         http.prepare_home(home)
     outcomes = connect_results(
@@ -370,11 +414,30 @@ def run_action(
         background=action == "enable",
         selected=action == "connect",
         http=http,
+        check_replacements=action == "connect",
+        replace_confirmed=replace_confirmed,
+        replacement_token=replacement_token,
     )
     issues = []
+    confirmation = None
+    selected_restore = swarm_restore and action == "connect" and http is None
     for outcome in outcomes:
-        if outcome.preserved_modified_skill:
-            issues.append("kept_modified_skill")
+        if outcome.state == "needs_confirmation":
+            issues.append("replacement_required")
+            confirmation = {
+                "host": outcome.host,
+                "target": target,
+                **(outcome.confirmation or {}),
+            }
+            continue
+        if selected_restore and outcome.state in {"complete", "partial"}:
+            try:
+                if _check_connection(home):
+                    _set_restore(home, outcome.install_id, True)
+                else:
+                    issues.append("restore_not_saved")
+            except (ConflictError, ValidationError, OSError, ValueError, RuntimeError):
+                issues.append("restore_not_saved")
         if outcome.state == "partial":
             reason = outcome.issue or SCAN_STATE_FAILED
             issues.append(f"{SCAN_STATE_FAILED}:{outcome.host}:{reason}")
@@ -390,24 +453,34 @@ def run_action(
         if outcome.issue:
             issue += f":{outcome.issue}"
         issues.append(issue)
-    return {"snapshot": snapshot, "issues": issues}
+    result = {"snapshot": snapshot, "issues": issues}
+    if confirmation is not None:
+        result["confirmation"] = confirmation
+    return result
 
 
 class PortalAgentConnections:
     def __init__(
         self, home: MemoryHome, authorize, *,
         operator_homes=False, http: HttpAgentTarget | None = None, before_disconnect=None,
+        stopping=None, worker_generation=None, activity=None, child_runner=None,
     ):
         self.home = home
         self.authorize = authorize
         self.operator_homes = operator_homes
         self.http = http
         self._before_disconnect = before_disconnect
+        self._stopping = stopping
+        self._worker_generation = worker_generation
+        self._activity = activity
+        self._child_runner = child_runner
+        self._restored: dict[str, int] = {}
         self._lock = threading.Lock()
         self._policy_lock = threading.Lock()
         self._busy = False
         self._snapshot: dict = {}
         self._issues: list[str] = []
+        self._confirmation: dict | None = None
         self._scan_stop = threading.Event()
         self._scan_thread: threading.Thread | None = None
 
@@ -416,8 +489,11 @@ class PortalAgentConnections:
         with self._lock:
             return self._busy
 
-    def start_scan_schedule(self) -> None:
-        """Check this HTTP instance's saved grant for scheduled scans."""
+    def start_scan_schedule(self) -> bool:
+        """Local owns its scan loop and only resumes approved clients here."""
+        if self._generation():
+            return self._restore_swarm_clients()
+
         def run():
             delay = SCAN_FIRST_DELAY
             while not self._scan_stop.wait(delay):
@@ -430,6 +506,7 @@ class PortalAgentConnections:
 
         self._scan_thread = threading.Thread(target=run, name="http-agent-scan", daemon=True)
         self._scan_thread.start()
+        return True
 
     def stop_scan_schedule(self) -> None:
         """Stop issuing periodic scans when the HTTP server closes."""
@@ -456,6 +533,9 @@ class PortalAgentConnections:
 
     def _env(self):
         env = self.home.worker_env()
+        generation = self._generation()
+        if generation:
+            env[_WORKER_CLIENT] = _check_connection(self.home, generation)
         if self.operator_homes:
             try:
                 homes = json.loads(
@@ -479,11 +559,13 @@ class PortalAgentConnections:
                     env[name] = homes[name]
         return env
 
-    def _work(self, action, target, env):
+    def _work(self, action, target, env, replace_confirmed, replacement_token, swarm_restore=False):
         result = {"issues": ["worker_failed"]}
         transport = [] if self.http is None else [
             str(self.http.port), json.dumps(asdict(self.http.owner)), self.http.host,
         ]
+        if swarm_restore:
+            transport = ["--swarm-restore"]
         try:
             # A file avoids waiting on a hung child's inherited output pipe after timeout.
             disconnect_gate = (
@@ -496,10 +578,17 @@ class PortalAgentConnections:
                 tempfile.TemporaryFile() as errors,
             ):
                 try:
-                    subprocess.run(
+                    run = self._child_runner or subprocess.run
+                    run(
                         [
                             sys.executable, "-m", "jiuwen_memory_entry.local.portal_agents",
-                            str(self.home.root), action, target, *transport,
+                            str(self.home.root), action, target,
+                            *(["--replace-confirmed"] if replace_confirmed else []),
+                            *(
+                                ["--replacement-token", replacement_token]
+                                if replacement_token else []
+                            ),
+                            *transport,
                         ],
                         stdin=subprocess.DEVNULL, stdout=output_file, stderr=errors, env=env,
                         check=True,
@@ -537,16 +626,30 @@ class PortalAgentConnections:
                 if "snapshot" in result:
                     self._snapshot = result["snapshot"]
                 self._issues = result["issues"]
+                self._confirmation = result.get("confirmation")
                 self._busy = False
 
     def request(self, payload, security):
-        action, target = portal_action(payload)
+        action, target, replace_confirmed, replacement_token = portal_action(payload)
         if not self.authorize(security, "read" if action == "status" else "write"):
             if action == "status":
                 return public_status()
             raise PermissionDeniedError(message="local operator access required")
         if action == "status":
             return self._status()
+        if action == "retry_swarm" or "swarm_restore" in payload:
+            generation = self._generation()
+            if not generation:
+                raise ValidationError("requires a Swarm-managed Local service")
+            _check_connection(self.home, generation)
+            if action == "retry_swarm":
+                self._restore_swarm_clients(retry=True)
+                return self._status()
+            if action == "set_restore":
+                if self.busy or self._stopping.is_set():
+                    raise ConflictError(message="another Agent operation is running")
+                _set_restore(self.home, target, payload["swarm_restore"])
+                return self._status()
         if self.http and payload.get("initialize"):
             raise ValidationError("this HTTP instance is already running")
         # Keep policy changes ordered while allowing status polling during local I/O.
@@ -557,12 +660,76 @@ class PortalAgentConnections:
                 ):
                     _set_auto_connect(self.home, False, {})
             else:
-                self._start(action, target, payload.get("initialize", False))
+                self._start(
+                    action, target, payload.get("initialize", False),
+                    replace_confirmed=replace_confirmed,
+                    replacement_token=replacement_token,
+                    swarm_restore=payload.get("swarm_restore", False),
+                )
         return self._status()
 
-    def _start(self, action, target, initialize, *, scheduled_at=None):
+    def _generation(self) -> str:
+        """Read this service's binding. Only mutations need the live Worker fence."""
+        if self.http is not None or self._stopping is None or self._worker_generation is None:
+            return ""
+        return self._worker_generation()
+
+    def _restore_swarm_clients(self, *, retry=False):
+        """Serialize recovery with explicit Portal actions. Never grant consent on scan."""
+        activity = self._activity
+
+        def finish():
+            with (activity.lock if activity else nullcontext()), self._lock:
+                self._busy = False
+                if activity:
+                    activity.restoring = False
+
+        def restore():
+            try:
+                if retry:
+                    _suspend_clients(self.home, retry_only=True)
+                restored = _restore_clients(self.home, self._stopping)
+                with self._lock:
+                    self._restored.update(restored)
+            except Exception as exc:  # noqa: BLE001 - isolate background failures
+                logger.warning("Swarm recovery incomplete (%s)", type(exc).__name__)
+                with self._lock:
+                    self._issues = ["worker_failed"]
+            finally:
+                finish()
+
+        with (activity.lock if activity else nullcontext()), self._lock:
+            unavailable = self._busy or not self._generation() or self._stopping.is_set()
+            if unavailable or (activity and activity.reload_pending):
+                if retry:
+                    raise ConflictError(message="cannot retry Agent recovery now")
+                return False
+            if activity:
+                activity.restoring = True
+            self._busy = True
+            self._issues = []
+        try:
+            threading.Thread(target=restore, name="swarm-restore", daemon=True).start()
+        except RuntimeError:
+            finish()
+            with self._lock:
+                self._issues = ["worker_failed"]
+            return False
+        return True
+
+    def _start(
+        self,
+        action,
+        target,
+        initialize,
+        *,
+        scheduled_at=None,
+        replace_confirmed=False,
+        replacement_token="",
+        swarm_restore=False,
+    ):
         with self._lock:
-            if self._busy:
+            if self._busy or (self._stopping is not None and self._stopping.is_set()):
                 raise ConflictError(message="another Agent connection operation is running")
             self._busy = True
         started = False
@@ -574,9 +741,19 @@ class PortalAgentConnections:
                 elif action == "disconnect":
                     targets = [c["target"] for c in current["clients"] if c.get("verify_target")]
                 else:
-                    unverified = (c for c in current["clients"] if not c.get("verify_target"))
-                    connectable = {"available", "disconnected", "failed"}
-                    targets = [c["target"] for c in unverified if c["status"] in connectable]
+                    connectable = {"available", "disconnected", "failed", "not_connected"}
+                    targets = []
+                    for client in current["clients"]:
+                        if client.get("connect_target"):
+                            targets.append(client["connect_target"])
+                        elif client["status"] in connectable and client.get("target"):
+                            targets.append(client["target"])
+                        elif (
+                            action == "connect"
+                            and client["status"] == "not_ready"
+                            and client.get("instance_target")
+                        ):
+                            targets.append(client["instance_target"])
                 if target not in targets:
                     raise ConflictError(message="client selection changed; refresh the list")
             env = self._env()
@@ -592,9 +769,17 @@ class PortalAgentConnections:
                 _set_auto_connect(self.home, True, env)
             with self._lock:
                 self._issues = []
+                self._confirmation = None
             worker = threading.Thread(
                 target=self._work,
-                args=(action, target, env),
+                args=(
+                    action,
+                    target,
+                    env,
+                    replace_confirmed,
+                    replacement_token,
+                ),
+                kwargs={"swarm_restore": True} if swarm_restore else {},
                 name="portal-agent-connections",
                 daemon=True,
             )
@@ -616,7 +801,10 @@ class PortalAgentConnections:
 
     def _status(self):
         with self._lock:
-            snapshot, busy, issues = self._snapshot, self._busy, list(self._issues)
+            snapshot, busy = self._snapshot, self._busy
+            issues = list(self._issues)
+            confirmation = self._confirmation
+            restored = dict(self._restored)
             scanned_this_process = bool(snapshot)
         if self.http is None and not self.home.service_config.is_file():
             return {
@@ -627,6 +815,7 @@ class PortalAgentConnections:
                 "busy": busy,
                 "clients": client_cards(snapshot, [], scan_current=scanned_this_process),
                 "issues": issues,
+                "confirmation": confirmation,
             }
         grant = load_scan_grant(self.home)
         snapshot = max((snapshot, read_snapshot(self.home)), key=lambda s: s.get("at", 0))
@@ -634,23 +823,61 @@ class PortalAgentConnections:
             {"service_home": str(self.home.root.resolve())} if self.http is None
             else {"service_url": self.http.origin}
         )
+
+        def mcp_matches(install, ref):
+            return current_mcp_config_matches(
+                self.home, install, ref, http_url=self.http.url if self.http else "",
+            )
+
+        installs = _installs(self.home)
+        managed = {}
+        if self._generation():
+            pending = []
+            for item in installs:
+                state = item.swarm_pending
+                if state == "cleanup" or (state and item.swarm_restore):
+                    pending.append({"host": item.host, "target": item.install_id, "state": state})
+            managed = {
+                "swarm_managed": True,
+                "worker_connections": [
+                    i.install_id for i in installs if i.worker_scoped and not i.swarm_pending
+                ],
+                "swarm_restore": [i.install_id for i in installs if i.swarm_restore],
+                "swarm_pending": pending,
+            }
         return dict(
             availability="ready",
             **location,
+            **managed,
             scanned=bool(snapshot),
             auto_connect=grant.allowed and grant.auto_connect,
             busy=busy,
             clients=client_cards(
-                snapshot, _installs(self.home), grant, scan_current=scanned_this_process,
+                snapshot, installs, grant, scan_current=scanned_this_process,
+                restored=restored,
+                local_home=self.home if self.http is None else None,
+                mcp_matches=None if busy else mcp_matches,
             ),
             issues=issues,
+            confirmation=confirmation,
         )
 
 
 if __name__ == "__main__":
-    directory, operation, selection, *transport = sys.argv[1:]
+    directory, operation, selection, *options = sys.argv[1:]
+    replace_confirmed = bool(options and options[0] == "--replace-confirmed")
+    if replace_confirmed:
+        options.pop(0)
+    replacement_token = ""
+    if options and options[0] == "--replacement-token":
+        options.pop(0)
+        if not options:
+            raise SystemExit("--replacement-token requires a value")
+        replacement_token = options.pop(0)
+    transport = options
     http = None
-    if transport:
+    restore = transport == ["--swarm-restore"]
+    if transport and not restore:
         port, owner, host = transport
         http = HttpAgentTarget(int(port), Scope(**json.loads(owner)), host)
     if operation not in _WORKER_ACTIONS:
@@ -658,5 +885,13 @@ if __name__ == "__main__":
     worker_home = MemoryHome(Path(directory))
     if http is None:
         worker_home = worker_home.enter_background_directory(worker=True)
-    result = run_action(worker_home, operation, selection, http)
+    result = run_action(
+        worker_home,
+        operation,
+        selection,
+        http,
+        replace_confirmed=replace_confirmed,
+        replacement_token=replacement_token,
+        swarm_restore=restore,
+    )
     sys.stdout.buffer.write(json.dumps(result).encode())

@@ -117,7 +117,6 @@ def test_parent_scope_ties_return_consistent_metadata(store, server, table, cand
         hits = reader.recall(
             replace(SCOPE, session=""), TextQuery(text="汇率", top_k=1), output_fields=["metadata"]
         )
-    assert hits[0].scope == replace(SCOPE, session="a")
     assert [(hit.id, hit.metadata["user_metadata.session"]) for hit in hits] == [("shared", "a")]
 
 
@@ -353,6 +352,68 @@ def test_scope_limits_recall_and_point_operations(store):
 
 
 @requires_dsn
+def test_typed_scalar_filters_and_nested_negation(store):
+    store.insert(SCOPE, [
+        document("true", "汇率", flag=True, label="Ab"),
+        document("false", "汇率", flag=False, label="ab"),
+        document("one", "汇率", flag=1, label="Ab "),
+        document("zero", "汇率", flag=0, label=None),
+        document("missing", "汇率"),
+    ])
+
+    def ids(expr):
+        return {h.id for h in store.search(SCOPE, TextQuery(text="汇率", filters=expr))}
+
+    flag = "user_metadata.flag"
+    label = "user_metadata.label"
+    enabled = FilterClause(flag, FilterOp.EQ, True)
+    exact = FilterClause(label, FilterOp.EQ, "Ab")
+    assert ids(enabled) == {"true"}
+    assert ids(FilterClause(flag, FilterOp.NE, False)) == {"true", "one", "zero", "missing"}
+    assert ids(FilterClause(flag, FilterOp.IN, [True, False])) == {"true", "false"}
+    assert ids(FilterClause(flag, FilterOp.IN, [0, 1])) == {"zero", "one"}
+    assert ids(exact) == {"true"}
+    assert ids(FilterClause(label, FilterOp.NE, "Ab")) == {"false", "one", "zero", "missing"}
+    assert ids(FilterClause(label, FilterOp.NOT_IN, ["Ab", "ab"])) == {"one", "zero", "missing"}
+    either = FilterGroup(FilterLogic.OR, [enabled, FilterClause(label, FilterOp.EQ, "ab")])
+    assert ids(FilterGroup(FilterLogic.NOT, [either])) == {"one", "zero", "missing"}
+
+
+@requires_dsn
+def test_numeric_ranges_across_zero(store):
+    values = [-2, -0.75, -0.5, -0.05, 0, 0.05, 0.5, 0.75, 2]
+    store.insert(SCOPE, [document(str(n), "汇率", n=n) for n in values])
+
+    def ids(op, bound):
+        clause = FilterClause("user_metadata.n", op, bound)
+        return {h.id for h in store.search(SCOPE, TextQuery(text="汇率", filters=clause))}
+
+    assert ids(FilterOp.LT, -0.5) == {"-2", "-0.75"}
+    assert ids(FilterOp.GTE, -0.5) == {str(n) for n in values if n >= -0.5}
+    assert ids(FilterOp.GT, 0) == {"0.05", "0.5", "0.75", "2"}
+    assert ids(FilterOp.LTE, 0.5) == {str(n) for n in values if n <= 0.5}
+
+
+@pytest.mark.skipif(not MARIADB_DSN, reason="requires an isolated MariaDB server")
+def test_mariadb_rejects_latin1_metadata_with_valid_json_check():
+    table = "it_ft_meta_" + uuid.uuid4().hex
+    options = dict(dsn=MARIADB_DSN, dialect="mariadb", tokenizer=WhitespaceTokenizer(), table=table)
+    with closing(MySQLFulltextStore(**options)) as admin:
+        try:
+            with admin.transaction() as cursor:
+                cursor.execute(
+                    f"ALTER TABLE `{table}` MODIFY metadata LONGTEXT CHARACTER SET latin1 "
+                    "NOT NULL CHECK (json_valid(metadata))"
+                )
+            with closing(MySQLFulltextStore(auto_create_schema=False, **options)) as existing:
+                with pytest.raises(ValidationError, match="metadata must use utf8mb4"):
+                    existing.health()
+        finally:
+            with admin.transaction() as cursor:
+                cursor.execute(f"DROP TABLE IF EXISTS `{table}`")
+
+
+@requires_dsn
 def test_contains_matches_only_top_level_array_members(store):
     store.insert(
         SCOPE,
@@ -376,7 +437,8 @@ def test_mariadb_prebuilt_table_accepts_table_dml_account():
     password = uuid.uuid4().hex
     options = {"dialect": "mariadb", "tokenizer": WhitespaceTokenizer(), "table": name}
     dsn = urlsplit(MARIADB_ADMIN_DSN)
-    restricted_dsn = urlunsplit(dsn._replace(netloc=f"{name}:{password}@{dsn.hostname}:{dsn.port}"))
+    host_port = dsn.netloc.rpartition("@")[2]
+    restricted_dsn = urlunsplit(dsn._replace(netloc=f"{name}:{password}@{host_port}"))
     with closing(MySQLFulltextStore(dsn=MARIADB_ADMIN_DSN, **options)) as admin:
         admin.health()
         with admin.transaction() as cursor:
@@ -498,22 +560,22 @@ def test_padding_at_and_above_server_maximum(store, server, table):
 
 
 @requires_dsn
-def test_search_and_recall_return_write_scopes(store):
+def test_search_and_recall_filter_scopes_and_preserve_duplicate_ids(store):
     parent = replace(SCOPE, space="", session="")
     s1, s2 = (replace(parent, session=name) for name in ("s1", "s2"))
     for key, scope in [("one", s1), ("two", s2), ("shared", s1), ("shared", s2)]:
-        store.insert(scope, [document(key, "zephyr")])
+        store.insert(scope, [document(key, "zephyr", session=scope.session)])
     for key in ("org", "space", "user", "agent"):
         store.insert(replace(s1, **{key: "foreign"}), [document(key, "zephyr")])
     query = TextQuery(text="zephyr", top_k=20)
-    expected = sorted([("one", s1), ("two", s2), ("shared", s1), ("shared", s2)],
-                      key=lambda pair: (pair[0], pair[1].session))
+    expected = ["one", "shared", "shared", "two"]
+    assert [r.id for r in store.search(parent, query)] == expected
     for fields in ([], ["metadata"]):
         hits = store.recall(parent, query, output_fields=fields)
-        ids = store.search(parent, query)
-        assert [r.scope for r in hits if r.id == "shared"] == [s1, s2]
-        for results in (hits, ids):
-            assert sorted([(r.id, r.scope) for r in results],
-                          key=lambda pair: (pair[0], pair[1].session)) == expected
+        assert [r.id for r in hits] == expected
+        if fields:
+            assert [r.metadata["user_metadata.session"] for r in hits] == ["s1", "s1", "s2", "s2"]
+        else:
+            assert all(r.metadata == {} for r in hits)
     assert {r.id for r in store.search(s2, query)} == {"two", "shared"}
     assert "agent" in {r.id for r in store.search(replace(parent, agent=""), query)}

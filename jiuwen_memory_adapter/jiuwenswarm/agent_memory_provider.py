@@ -146,6 +146,7 @@ from jiuwen_memory_adapter.jiuwenswarm.work_memory import (
 from jiuwen_memory_adapter.jiuwenswarm.work_memory import (
     _tail_within_budget as _tail_within_budget,
 )
+from jiuwen_memory_entry.core.api_contract import video_payload_id
 
 # provider 通过 PYTHONPATH 以顶层模块 agent_memory_provider 被 import，
 # __name__="agent_memory_provider" 不在 jiuwenswarm/openjiuwen 的 logger 树下，INFO 默认不落文件。
@@ -953,6 +954,7 @@ class AgentMemoryMemoryProvider(MemoryProvider):
         connection: str | None = None,
         install_id: str | None = None,
         local_scene: bool = False,
+        local_home: str | None = None,
         **_kwargs: Any,
     ) -> None:
         self._managed_http = managed_http
@@ -965,6 +967,7 @@ class AgentMemoryMemoryProvider(MemoryProvider):
             if not install_id:
                 raise ValueError("local connection requires install_id")
         self._install_id = install_id
+        self._local_home = local_home
         self._local_scene = local_scene
         self._continuity_enabled = continuity_enabled or connection == "local"
         if continuity_mode not in {"continuity", "role"}:
@@ -1465,7 +1468,7 @@ class AgentMemoryMemoryProvider(MemoryProvider):
 
     def _ensure_client(self) -> _AgentMemoryClient:
         if self._client is None and self._connection == "local":
-            self._client = _LocalClient(self._install_id or "")
+            self._client = _LocalClient(self._install_id or "", home=self._local_home)
             if self._local_scene and self._collective_coordinates.get("team"):
                 self._client.bind_collective_coordinates(self._collective_coordinates)
         if self._client is None:
@@ -1493,8 +1496,11 @@ class AgentMemoryMemoryProvider(MemoryProvider):
         return self._client
 
     def _video_tools_enabled(self) -> bool:
-        if self._connection == "local" or self._base_url or not self.is_available():
+        if not self.is_available():
             return False
+        if self._connection == "local" or self._base_url:
+            # Remote capability arrives with the asynchronous health check.
+            return isinstance(self._client, _HttpClient) and self._client.supports_video_ingest()
         # Rail asks for schemas before initialize; assemble once, then reuse that client.
         has_config = (
             self._config_dict is not None or self._config_path or os.getenv(_VIDEO_ROOTS_ENV)
@@ -2713,6 +2719,20 @@ def _build_client(
 # --------------------------------------------------------------------------- #
 
 
+def _video_status_result(job_id: str, status: str, detail: dict) -> dict[str, Any]:
+    result = {
+        "job_id": job_id,
+        "status": status,
+        "unit_ids": [uid for uid in detail.get("unit_ids", "").split(",") if uid],
+    }
+    if detail.get("error"):
+        result["error"] = "Video ingestion failed. Check the memory service logs."
+    for flag in ("partial_write", "retry_requires_reconciliation"):
+        if detail.get(flag) == "true":
+            result[flag] = True
+    return result
+
+
 class _HttpClient(_AgentMemoryClient):
     """经 AgentMemory HTTP surface（``POST /v1/<MemoryAPI 方法名>``）调用的 async 客户端。
 
@@ -2747,6 +2767,7 @@ class _HttpClient(_AgentMemoryClient):
         self._identity_org = identity_org or "local"
         self._identity_user = identity_user or "developer"
         self._managed_http = managed_http
+        self._video_ingest = False
         self.collective_document = False
         self._read_timeout = read_timeout
         self._write_timeout = max(write_timeout, _WRITE_TIMEOUT)
@@ -2811,11 +2832,13 @@ class _HttpClient(_AgentMemoryClient):
             timeout=self._read_timeout,
         )
 
+        self._video_ingest = False
         # 可选探活——绝不致命（服务端可能晚于宿主起来），只留日志线索（§6.2-G）。
         try:
             resp = await self._http.get("/healthz")
             if resp.status_code == 200:
                 health = resp.json()
+                self._video_ingest = isinstance(health, dict) and health.get("video_ingest") is True
                 self.collective_document = (
                     isinstance(health, dict) and health.get("collective_document") is True
                 )
@@ -2835,6 +2858,40 @@ class _HttpClient(_AgentMemoryClient):
         self._is_initialized = True
 
     # -- scope 映射（§6.2-D：身份覆盖式） ------------------------------------ #
+
+    def supports_video_ingest(self) -> bool:
+        return self._is_initialized and self._video_ingest
+
+    async def submit_video(self, uri: str, scope: _Scope, *, project: str) -> dict[str, Any]:
+        # The service replaces this wire identity after authorizing the server-local URI.
+        payload_id = video_payload_id(project, uri)
+        submission = await self._post_verb(
+            "submit_ingest",
+            {
+                "content": uri, "source": "video", "scope": self._request_scope(scope),
+                "payload_id": payload_id, "source_ref": payload_id,
+                "system_metadata": {
+                    "infer": True,
+                    "pipeline": "video",
+                    "project": project,
+                    "payload_id": payload_id,
+                },
+            },
+            write=True, raise_on_error=True, request_headers=self._request_headers(),
+        )
+        job = submission.get("job") if isinstance(submission, dict) else None
+        if not isinstance(job, dict) or not job.get("id") or not job.get("status"):
+            raise AgentMemoryClientError("Invalid video submission response.")
+        return {"job_id": job["id"], "status": job["status"], "reused": submission["reused"]}
+
+    async def video_status(self, job_id: str, scope: _Scope) -> dict[str, Any]:
+        job = await self._post_verb(
+            "job_status", {"job_id": job_id, "scope": self._request_scope(scope)},
+            raise_on_error=True, request_headers=self._request_headers(),
+        )
+        if not isinstance(job, dict) or job.get("mode") != "ingest" or job.get("id") != job_id:
+            raise ValidationError("An ingest job ID is required")
+        return _video_status_result(job_id, job["status"], job["detail"])
 
     def _scope_payload(self, scope) -> dict[str, Any]:
         """Use the authenticated org/user and the caller's space and agent.
@@ -3989,8 +4046,7 @@ class _InProcessClient(_AgentMemoryClient):
         security = self._security()
         metadata = {"infer": True, "pipeline": "video", "project": project}
         uri = self._api.prepare_video_ingest(uri, scope, security=security, project=project)
-        identity = json.dumps(["video", project, uri], ensure_ascii=False)
-        payload_id = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        payload_id = video_payload_id(project, uri)
         try:
             submission = self._api.submit_ingest(
                 uri,
@@ -4027,18 +4083,7 @@ class _InProcessClient(_AgentMemoryClient):
         )
         if job.mode != "ingest":
             raise ValidationError("An ingest job ID is required")
-        result = {
-            "job_id": job.id,
-            "status": job.status.value,
-            "unit_ids": [uid for uid in job.detail.get("unit_ids", "").split(",") if uid],
-        }
-        if job.detail.get("error"):
-            result["error"] = "Video ingestion failed. Check the memory service logs."
-        if job.detail.get("partial_write") == "true":
-            result["partial_write"] = True
-        if job.detail.get("retry_requires_reconciliation") == "true":
-            result["retry_requires_reconciliation"] = True
-        return result
+        return _video_status_result(job.id, job.status.value, job.detail)
 
     async def initialize(self) -> None:
         # 内核已在 __init__ 装配完成；无网络资源要建。文档模式（watch_document=true）
@@ -4580,10 +4625,12 @@ class _LocalClient(_HttpClient):
     _ACTIVE_TURN_TTL_SECONDS = 30 * 60
     _ACTIVE_TURNS_PER_SESSION = 32
 
-    def __init__(self, install_id: str) -> None:
+    def __init__(self, install_id: str, *, home: str | None = None) -> None:
         base_url = "http://127.0.0.1:0"  # 占位：真实端口在 initialize() 里由发现文件解析
         super().__init__(base_url)
         self._install_id = install_id
+        self._home = home
+        self._closing = False
         self._lease_id = f"{install_id}:{uuid.uuid4().hex}"
         self._service = None
         self._turn_id = ""
@@ -4619,7 +4666,9 @@ class _LocalClient(_HttpClient):
         from jiuwen_memory_entry.local.home import resolve_home
 
         old_http = self._http
-        home = resolve_home()
+        if self._closing:
+            raise RuntimeError("local memory client is closing")
+        home = resolve_home({"JIUWEN_MEMORY_HOME": self._home}) if self._home else resolve_home()
         token_path = home.installs_dir / self._install_id / "token"
         token = (await asyncio.to_thread(token_path.read_text, encoding="utf-8")).strip()
         discovery = await asyncio.to_thread(ensure_service, home)
@@ -4932,9 +4981,11 @@ class _LocalClient(_HttpClient):
             self._service.release(self._lease_id)
 
     async def close(self) -> None:
-        self._service = None
-        self._active_turns.clear()
-        await super().close()
+        self._closing = True
+        async with self._connect_lock:
+            self._service = None
+            self._active_turns.clear()
+            await super().close()
 
     def _active_turns_for(self, session_id: str) -> dict[str, float]:
         active = self._active_turns.get(session_id)

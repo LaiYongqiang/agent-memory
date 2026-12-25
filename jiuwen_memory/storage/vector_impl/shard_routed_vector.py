@@ -27,7 +27,6 @@ from jiuwen_memory.common.errors import (
 )
 from jiuwen_memory.common.log import get_logger
 from jiuwen_memory.common.type_def import Scope
-from jiuwen_memory.common.type_def.scope import ScopedUnitKey, scoped_unit_key
 from jiuwen_memory.storage.base import BaseStore, StoreType
 from jiuwen_memory.storage.capability import StoreCapability, require_capability
 from jiuwen_memory.storage.security import CompositeStoreSecurity
@@ -455,7 +454,7 @@ class ShardRoutedVectorStore(VectorStore):
             results,
             query.top_k,
             higher_is_better=self.score_higher_is_better(),
-            key=_hit_key,
+            key=lambda item: item.id,
             score=lambda item: item.score,
         )
 
@@ -488,7 +487,7 @@ class ShardRoutedVectorStore(VectorStore):
                     raw,
                     query.top_k,
                     higher_is_better=higher_is_better,
-                    key=_hit_key,
+                    key=lambda item: item.id,
                     score=lambda item: item.score,
                 )
                 for raw, query in zip(raw_batches, queries)
@@ -519,7 +518,7 @@ class ShardRoutedVectorStore(VectorStore):
                 hits,
                 query.top_k,
                 higher_is_better=higher_is_better,
-                key=_hit_key,
+                key=lambda item: item.id,
                 score=lambda item: item.score,
             )
             for hits, query in zip(merged_raw, queries)
@@ -548,13 +547,9 @@ class ShardRoutedVectorStore(VectorStore):
             hits,
             query.top_k,
             higher_is_better=self.score_higher_is_better(),
-            key=_hit_key,
+            key=lambda item: item.id,
             score=lambda item: item.score,
         )
-
-
-def _hit_key(hit: ScoredID | ScoredHit) -> ScopedUnitKey | str:
-    return scoped_unit_key(hit.scope, hit.id) if hit.scope is not None else hit.id
 
 
 def _narrowed_query(query: VectorQuery, shards: tuple[str, ...], *, mode: str) -> VectorQuery:

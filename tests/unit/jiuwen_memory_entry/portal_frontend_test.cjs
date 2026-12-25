@@ -8,20 +8,38 @@ const htmlPath = process.argv[2];
 const html = fs.readFileSync(htmlPath, 'utf8');
 const source = html.match(/<script>([\s\S]*?)<\/script>/)[1];
 assert.doesNotMatch(html, /id="tab-search"/);
+assert.doesNotMatch(html, /id="(?:open-add|add-fields|new-memory-agent|new-memory-project)"/);
+assert.doesNotMatch(source, /openAdd|request\('add'/);
+assert.doesNotMatch(html, /data-i18n="(?:addMemory|memoryGuideAdd)"/);
+assert.doesNotMatch(html, /或添加一条记忆|or add a memory/);
 assert.doesNotMatch(html, /id="semantic-search"/);
 assert.match(html, /id="mode-semantic"/);
 assert.match(html, /id="tab-overview" class="active"[^>]*aria-selected="true"/);
 assert.match(html, /id="agent-import-tasks"[^>]*role="status"[^>]*aria-live="polite"/);
+assert.match(html, /Windows 本地导入目录、SQLite 数据库及其附属文件的权限/);
+assert.match(html, /确认这些路径是普通目录或文件且不是链接/);
+assert.match(html, /若仍提示存储异常，请重启 Local 服务后再试。/);
+assert.match(html, /permissions of the Windows local import directories and the SQLite database and its sidecar files/);
+assert.match(html, /regular directories or files without links/);
+assert.match(html, /if the storage error persists, restart the Local service and try again\./);
 assert.match(html, /id="memories"[^>]* hidden>/);
 assert.doesNotMatch(html, /id="(?:breadcrumb-current|data-sources|connection-state|connection-dot)"/);
 assert.doesNotMatch(html, /id="(?:settings-runtime|instance-info|settings-instance-hint)"/);
 assert.match(html, /<img class="overview-emblem"[^>]*src="\/portal\/assets\/overview-emblem\.png"/);
 assert.doesNotMatch(html, /data:image\/[^,]*;base64,/i);
+assert.ok(html.includes('grid-template-columns:repeat(var(--activity-day-count),minmax(var(--bar-min),1fr))'), 'bars and date axis must share the daily column grid');
+assert.ok(html.includes('min-width:max(100%, calc(var(--activity-day-count) * (var(--bar-min) + var(--bar-gap)) - var(--bar-gap) + 4px))'), 'plot width must scale with displayed days');
+assert.ok(html.includes('.activity-panel[data-range="365"] .activity-plot-wrap { --bar-gap:0px; --bar-min:3px;'), 'year view must reserve readable bar width and scroll when needed');
+assert.ok(html.includes('.activity-tick.month-tick:last-child { overflow:visible; }'), 'trailing month tick must not clip its label');
+assert.ok(html.includes('.activity-tick.month-tick:not(:last-child) > span { visibility:hidden; }'), 'narrow month hiding must spare the trailing month label');
+assert.ok(html.includes('.activity-tick.month-tick:last-child > span { position:absolute; right:0; top:0; }'), 'narrow trailing month label must align to the right edge');
 
 class Element {
   constructor(tag = 'div') {
     this.tag = tag; this.children = []; this.value = ''; this.hidden = false;
-    this.disabled = false; this.events = {}; this.dataset = {}; this.style = {};
+    this.disabled = false; this.events = {}; this.dataset = {}; this.style = {
+      setProperty(name, value) { this[name] = value; },
+    };
     this.classList = {toggle() {}, add() {}, remove() {}}; this._text = ''; this.className = '';
   }
   set textContent(value) { this._text = String(value); this.children = []; }
@@ -38,6 +56,8 @@ class Element {
       '[data-record]': child => child.dataset?.record !== undefined,
       '[data-source-group]': child => child.dataset?.sourceGroup !== undefined,
       '.task-graph-group': child => child.className === 'task-graph-group',
+      'button': child => child.tag === 'button',
+      'code': child => child.tag === 'code',
       'input': child => child.tag === 'input',
       'input:checked': child => child.tag === 'input' && child.checked,
     };
@@ -67,9 +87,21 @@ const response = (data, ok = true, status = ok ? 200 : 400) => ({
   ok, status, json: async () => data,
 });
 const field = (base, saved = null, hasOverride = false) => ({
-  key: 'llm.default.params.llm_temperature', base, saved, has_override: hasOverride,
+  key: 'llm.default.params.llm_model', base:String(base), saved:saved===null?null:String(saved), has_override: hasOverride,
   effective_known: false, requires_reassembly: true, writable: true, consumers: [], options: [],
 });
+const modelField = (key, base, extra = {}) => ({
+  key, base, saved: null, has_override: false, effective_known: true,
+  requires_reassembly: false, writable: true, consumers: [], options: [], ...extra,
+});
+const modelFields = () => [
+  modelField('llm.default.target', 'openai', {options: ['openai', 'dashscope', 'echo']}),
+  modelField('llm.default.params.llm_model', 'base-model'),
+  modelField('llm.default.params.llm_base_url', 'https://saved.invalid/v1'),
+  modelField('llm.default.params.llm_api_key', null, {secret: true, configured: true}),
+  modelField('llm.alt.params.llm_model', 'other-base'),
+  modelField('llm.custom.target', 'custom', {writable: false, options: ['custom']}),
+];
 const unit = content => ({
   id:'r',scope:{agent:'agent'},segments:[{content}],temporal:{},tier:'episodic',
   system_metadata:{source_app:'app',agent_label:'agent'},
@@ -117,9 +149,9 @@ function setup(handler, listHandler, {
     },
   };
   const context = vm.createContext({
-    window, Event, CustomEvent: class extends Event {constructor(type,options){super(type);this.detail=options.detail;}},
+    window, Event, CustomEvent: class extends Event {constructor(type,options){super(type);this.detail=options?.detail;}},
     location: {hash,pathname:"/portal/",search:"",reload() { reloads++; }},
-    URL,URLSearchParams,history,
+    Blob,URL,URLSearchParams,history,
     document, localStorage: storage,
     setInterval: () => 0, ...timers, ResizeObserver: class { observe() {} disconnect() {} },
     navigator: {clipboard: {writeText: async text => {copied.push(text);}}},
@@ -149,6 +181,43 @@ function setup(handler, listHandler, {
   vm.runInContext(source, context);
   return {nodes, get, copied, document, run: code => vm.runInContext(code, context),
     dispatchWindow: name => windowEvents[name]?.(), get reloads() { return reloads; }};
+}
+
+async function noticesExpireAndConfigurationRecoveryClearsErrors() {
+  const scheduled = new Map();
+  const timers = {
+    setTimeout(callback, ms) { scheduled.set(callback, ms); return callback; },
+    clearTimeout(timer) { scheduled.delete(timer); },
+  };
+  let rejectSave = true;
+  const page = setup(async action => {
+    if (action === 'save_config') return rejectSave
+      ? response({message:'temporary failure'}, false, 500) : response({applied:true});
+    return response({available:true, version:1, apply_state:'applied', fields:[field(0.2)]});
+  }, undefined, {timers});
+  page.run("notice('old error',true)");
+  const old = [...scheduled.keys()].at(-1);
+  page.run("notice('new result')");
+  assert.equal(scheduled.has(old), false, 'replacement cancels the previous expiry');
+  const latest = [...scheduled.keys()].at(-1);
+  assert.equal(scheduled.get(latest), 10000, 'feedback expires after ten seconds');
+  latest();
+  assert.equal(page.get('notice').textContent, '', 'expiry clears the feedback');
+  page.run("notice('save failed',true)");
+  await page.run("loadSettings('saved',{refreshInstances:false})");
+  assert.equal(page.get('notice').textContent, '', 'successful recovery clears stale errors');
+  assert.equal(scheduled.size, 0, 'clearing feedback cancels its expiry');
+  page.run("drafts.set('llm.default.params.llm_model','new-model'); $('preview').onclick()");
+  await page.get('save').onclick();
+  assert.match(page.get('notice').textContent, /保存失败/, 'failed saves show feedback');
+  rejectSave = false;
+  page.get('preview').onclick();
+  await page.get('save').onclick();
+  assert.equal(page.get('notice').textContent, '', 'successful save removes the previous error');
+  assert.match(page.get('diff').textContent, /已保存并应用/, 'success remains visible in the preview');
+  page.run("notice('another error',true)");
+  [...scheduled.keys()].at(-1)();
+  assert.equal(page.get('notice').textContent, '', 'error feedback also expires');
 }
 
 async function memoryPagesFollowVisibleEdgesDuringImports() {
@@ -181,27 +250,27 @@ async function memoryPagesFollowVisibleEdgesDuringImports() {
   insert('!1');
   await click('next');
   assert.deepEqual(calls.at(-1).page_anchor,{after:key('019')});
-  assert.equal(get('page-info').textContent,'22–41 / 44');
+  assert.equal(get('page-info').textContent,'第 2 / 3 页');
   assert.equal(get('page-update').hidden,false);
   assert.equal(get('notice').textContent,'');
   insert('!0');
   await click('next');
   assert.deepEqual(calls.at(-1).page_anchor,{after:key('039')});
-  assert.equal(get('page-info').textContent,'43–45 / 45');
+  assert.equal(get('page-info').textContent,'第 3 / 3 页');
   assert.equal(get('next').disabled,true);
   await click('previous');
   assert.deepEqual(calls.at(-1).page_anchor,{before:key('040')});
   assert.equal(get('page-update').hidden,true);
   await click('previous');
   await click('previous');
-  assert.equal(get('page-info').textContent,'1–2 / 45');
+  assert.equal(get('page-info').textContent,'第 1 / 3 页');
   assert.equal(get('previous').disabled,true);
   assert.equal(get('next').disabled,false);
   insert('!!');
   await click('next');
   await click('page-start');
   assert.equal(calls.at(-1).page_anchor,undefined);
-  assert.equal(get('page-info').textContent,'1–20 / 46');
+  assert.equal(get('page-info').textContent,'第 1 / 3 页');
   assert.equal(get('page-update').hidden,true);
   fail={error:'ConflictError',message:'resource conflict'};
   await click('next');
@@ -214,6 +283,228 @@ async function memoryPagesFollowVisibleEdgesDuringImports() {
   await get('memory-list').children[0].children[2].onclick();
   assert.equal(get('memory-pager').hidden,false);
   assert.equal(get('notice').textContent,'');
+}
+
+async function memoryPagerShowsPageNumbers() {
+  const records = Array.from({length:27}, (_,i)=>({
+    ...unit('Note '+i), id:String(i).padStart(3,'0'),
+    scope:{org:'o',space:'s',user:'u',agent:'agent',session:'chat'}, lifecycle:'active', tags:[],
+  }));
+  const page = setup(async () => response({}), async ({limit,page_anchor:anchor}) => {
+    const at = id => records.findIndex(record => record.id === id);
+    const start = anchor?.after ? at(anchor.after[5]) + 1
+      : anchor?.before ? Math.max(0, at(anchor.before[5]) - limit) : 0;
+    return response({items:records.slice(start,start+limit), count:records.length, offset:start,
+      snapshot:'27', sources:['app']});
+  });
+  await page.run("switchTab('memories')");
+  const get = page.get;
+  assert.equal(get('page-info').textContent,'第 1 / 2 页',
+    'pager must show the current page and total pages on the first page');
+  await get('next').onclick();
+  assert.equal(get('page-info').textContent,'第 2 / 2 页',
+    'pager must show the page number instead of the item range and memory count');
+  get('language-toggle').onclick();
+  assert.equal(get('page-info').textContent,'Page 2 of 2',
+    'page numbers must follow the selected language');
+}
+
+async function memoryPagerStaysAlignedWhenBrowsedRecordsAreRemoved() {
+  const records = Array.from({length:40}, (_,i)=>({
+    ...unit('Note '+i), id:String(i).padStart(3,'0'),
+    scope:{org:'o',space:'s',user:'u',agent:'agent',session:'chat'}, lifecycle:'active', tags:[],
+  }));
+  const page = setup(async () => response({}), async ({limit,page_anchor:anchor}) => {
+    const at = id => records.findIndex(record => record.id === id);
+    const end = anchor?.before ? at(anchor.before[5]) : records.length;
+    let start = 0;
+    if (anchor?.after) {
+      start = at(anchor.after[5]) + 1;
+      if (start === records.length) start = Math.max(0, records.length - limit);
+    } else if (anchor?.before) {
+      start = Math.max(0, end - limit);
+    }
+    return response({items:records.slice(start,Math.min(end,start+limit)), count:records.length, offset:start,
+      snapshot:String(records.length), sources:['app']});
+  });
+  await page.run("switchTab('memories')");
+  const get = page.get;
+  assert.equal(get('page-info').textContent,'第 1 / 2 页');
+  records.shift();
+  await get('next').onclick();
+  assert.equal(get('page-info').textContent,'第 2 / 2 页',
+    'removing a browsed record must not turn the last page into page 1');
+  assert.equal(get('next').disabled,true);
+  assert.equal(get('previous').disabled,false);
+  await get('previous').onclick();
+  assert.equal(get('page-info').textContent,'第 1 / 2 页');
+  assert.equal(get('previous').disabled,true);
+  records.splice(19);
+  await get('next').onclick();
+  assert.equal(get('page-info').textContent,'第 1 / 1 页',
+    'page number must be clamped when the list shrinks below the browsed page');
+}
+
+async function memoryPagerStaysOnLastPageWhenEarlierRecordIsInserted() {
+  const records = Array.from({length:40}, (_,i)=>({
+    ...unit('Note '+i), id:String(i).padStart(3,'0'),
+    scope:{org:'o',space:'s',user:'u',agent:'agent',session:'chat'}, lifecycle:'active', tags:[],
+  }));
+  const page = setup(async () => response({}), async ({limit,page_anchor:anchor}) => {
+    const at = id => records.findIndex(record => record.id === id);
+    const start = anchor?.after ? at(anchor.after[5]) + 1 : 0;
+    return response({items:records.slice(start,start+limit), count:records.length, offset:start,
+      snapshot:String(records.length), sources:['app']});
+  });
+  await page.run("switchTab('memories')");
+  const get = page.get;
+  assert.equal(get('page-info').textContent,'第 1 / 2 页');
+  records.unshift({...records[0], id:'!0'});
+  await get('next').onclick();
+  assert.equal(get('next').disabled,true);
+  assert.equal(get('page-info').textContent,'第 3 / 3 页',
+    'reaching the end after an earlier insertion must show the last page');
+}
+
+async function memoryPagerReturnsToFirstPageAfterUnviewedRecordsAreRemoved() {
+  const records = Array.from({length:100}, (_,i)=>({
+    ...unit('Note '+i), id:String(i).padStart(3,'0'),
+    scope:{org:'o',space:'s',user:'u',agent:'agent',session:'chat'}, lifecycle:'active', tags:[],
+  }));
+  const page = setup(async () => response({}), async ({limit,page_anchor:anchor}) => {
+    const at = id => records.findIndex(record => record.id === id);
+    const end = anchor?.before ? at(anchor.before[5]) : records.length;
+    let start = 0;
+    if (anchor?.after) {
+      start = at(anchor.after[5]) + 1;
+      if (start === records.length) start = Math.max(0, records.length - limit);
+    } else if (anchor?.before) {
+      start = Math.max(0, end - limit);
+    }
+    return response({items:records.slice(start,Math.min(end,start+limit)), count:records.length, offset:start,
+      snapshot:String(records.length), sources:['app']});
+  });
+  await page.run("switchTab('memories')");
+  const get = page.get;
+  await get('next').onclick();
+  await get('next').onclick();
+  assert.equal(get('page-info').textContent,'第 3 / 5 页');
+  records.splice(0,30);
+  await get('previous').onclick();
+  assert.equal(get('page-info').textContent,'第 1 / 4 页',
+    'returning to the head after earlier records were removed must show page 1');
+  assert.equal(get('previous').disabled,true);
+  assert.equal(get('next').disabled,false);
+}
+
+async function memoryPagerKeepsLastPageDisabledWhileAdvancingAfterPrefixRemoval() {
+  const records = Array.from({length:100}, (_,i)=>({
+    ...unit('Note '+i), id:String(i).padStart(3,'0'),
+    scope:{org:'o',space:'s',user:'u',agent:'agent',session:'chat'}, lifecycle:'active', tags:[],
+  }));
+  const page = setup(async () => response({}), async ({limit,page_anchor:anchor}) => {
+    const at = id => records.findIndex(record => record.id === id);
+    const start = anchor?.after ? at(anchor.after[5]) + 1 : 0;
+    return response({items:records.slice(start,start+limit), count:records.length, offset:start,
+      snapshot:String(records.length), sources:['app']});
+  });
+  await page.run("switchTab('memories')");
+  const get = page.get;
+  await get('next').onclick();
+  await get('next').onclick();
+  assert.equal(get('page-info').textContent,'第 3 / 5 页');
+  records.splice(0,30);
+  await get('next').onclick();
+  assert.equal(get('page-info').textContent,'第 3 / 4 页',
+    'an interior page must not be labeled as the last page while next is enabled');
+  assert.equal(get('previous').disabled,false);
+  assert.equal(get('next').disabled,false);
+  await get('next').onclick();
+  assert.equal(get('page-info').textContent,'第 4 / 4 页');
+  assert.equal(get('next').disabled,true);
+}
+
+async function memoryPagerRealignsPreviousPageAfterEarlierInsertions() {
+  const records = Array.from({length:40}, (_,i)=>({
+    ...unit('Note '+i), id:String(i).padStart(3,'0'),
+    scope:{org:'o',space:'s',user:'u',agent:'agent',session:'chat'}, lifecycle:'active', tags:[],
+  }));
+  const page = setup(async () => response({}), async ({limit,page_anchor:anchor}) => {
+    const at = id => records.findIndex(record => record.id === id);
+    const end = anchor?.before ? at(anchor.before[5]) : records.length;
+    let start = 0;
+    if (anchor?.after) {
+      start = at(anchor.after[5]) + 1;
+      if (start === records.length) start = Math.max(0, records.length - limit);
+    } else if (anchor?.before) {
+      start = Math.max(0, end - limit);
+    }
+    return response({items:records.slice(start,Math.min(end,start+limit)), count:records.length, offset:start,
+      snapshot:String(records.length), sources:['app']});
+  });
+  await page.run("switchTab('memories')");
+  const get = page.get;
+  await get('next').onclick();
+  assert.equal(get('page-info').textContent,'第 2 / 2 页');
+  records.unshift(...Array.from({length:10}, (_,i)=>({...records[0], id:'!'+String(i).padStart(2,'0')})));
+  await get('previous').onclick();
+  assert.equal(get('page-info').textContent,'第 2 / 3 页',
+    'an interior page must not be labeled as the first page while previous is enabled');
+  assert.equal(get('previous').disabled,false);
+  assert.equal(get('next').disabled,false);
+  await get('previous').onclick();
+  assert.equal(get('page-info').textContent,'第 1 / 3 页');
+  assert.equal(get('previous').disabled,true);
+  assert.equal(get('next').disabled,false);
+}
+
+async function memoryPagerShowsIntermediatePageWhenTwoPageListHasInteriorWindow() {
+  const records = Array.from({length:50}, (_,i)=>({
+    ...unit('Note '+i), id:String(i).padStart(3,'0'),
+    scope:{org:'o',space:'s',user:'u',agent:'agent',session:'chat'}, lifecycle:'active', tags:[],
+  }));
+  const page = setup(async () => response({}), async ({limit,page_anchor:anchor}) => {
+    const at = id => records.findIndex(record => record.id === id);
+    const start = anchor?.after ? at(anchor.after[5]) + 1 : 0;
+    return response({items:records.slice(start,start+limit), count:records.length, offset:start,
+      snapshot:String(records.length), sources:['app']});
+  });
+  await page.run("switchTab('memories')");
+  const get = page.get;
+  assert.equal(get('page-info').textContent,'第 1 / 3 页');
+  records.splice(45);
+  records.splice(0,10);
+  await get('next').onclick();
+  assert.equal(get('page-info').textContent,'第 2 / 3 页',
+    'an interior window in a two-page list needs a distinct middle page');
+  assert.equal(get('previous').disabled,false);
+  assert.equal(get('next').disabled,false);
+  await get('next').onclick();
+  assert.equal(get('page-info').textContent,'第 2 / 2 页');
+  assert.equal(get('next').disabled,true);
+}
+
+async function memoryPagerShowsLastPageForPartialTailOfSinglePageList() {
+  const records = Array.from({length:40}, (_,i)=>({
+    ...unit('Note '+i), id:String(i).padStart(3,'0'),
+    scope:{org:'o',space:'s',user:'u',agent:'agent',session:'chat'}, lifecycle:'active', tags:[],
+  }));
+  const page = setup(async () => response({}), async ({limit,page_anchor:anchor}) => {
+    const at = id => records.findIndex(record => record.id === id);
+    const start = anchor?.after ? at(anchor.after[5]) + 1 : 0;
+    return response({items:records.slice(start,start+limit), count:records.length, offset:start,
+      snapshot:String(records.length), sources:['app']});
+  });
+  await page.run("switchTab('memories')");
+  const get = page.get;
+  records.splice(1,18);
+  records.splice(-2);
+  await get('next').onclick();
+  assert.equal(records.length,20);
+  assert.equal(get('page-info').textContent,'第 2 / 2 页',
+    'a partial tail with earlier records must not be labeled as the first page');
+  assert.equal(get('previous').disabled,false);
+  assert.equal(get('next').disabled,true);
 }
 
 async function taskMemoryKeepsSourceAndOpeningConsistent() {
@@ -287,6 +578,57 @@ async function taskMemoryKeepsSourceAndOpeningConsistent() {
   assert.equal(card.children[1].children.find(child=>child.tag==='mark').textContent,'scientific notation');
   assert.match(card.textContent,/Calculator/);
   assert.equal(page.run(`window.taskTest.recordOpening(${JSON.stringify(content)})`),card.children[0].textContent);
+}
+
+async function taskMemoryCopiesOnlyTheSelectedTaskId() {
+  const tasks = ['a','b'].map(key => ({
+    task_id:key.repeat(64), title:'月末对账', state:'open', space:'finance',
+  }));
+  const empty = {items:[], count:0, start:0};
+  const page = setup((action, args) => {
+    if (action === 'task_memory_catalog') return response({
+      available:true, status_counts:{all:2, open:2, closed:0},
+      tasks:{...empty, items:tasks, count:2}, record_hits:empty,
+    });
+    assert.equal(action, 'task_memory_records');
+    return response({
+      task:tasks.find(task => task.task_id === args.task_id), source_options:[],
+      source_count:0, memory_count:0, ...empty,
+    });
+  });
+  await page.run('browserReady');
+  page.run(fs.readFileSync(path.join(path.dirname(htmlPath),'task_memory.js'),'utf8'));
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  await page.run("switchTab('tasks')");
+  await flush();
+  const buttons = page.get('tasks').querySelectorAll('button');
+  buttons.filter(item => item.textContent === '查看详情')[1].onclick();
+  await flush();
+
+  const summary = page.get('task-summary');
+  const copy = summary.querySelector('button');
+  assert.equal(summary.querySelector('code')?.textContent, tasks[1].task_id);
+  await copy.onclick();
+  assert.deepEqual(page.copied, [tasks[1].task_id]);
+  assert.match(page.get('notice').textContent, /已复制/);
+
+  const clipboard = page.run('navigator.clipboard');
+  clipboard.writeText = async () => { throw new Error('denied'); };
+  await copy.onclick();
+  assert.match(page.get('notice').textContent, /手动复制/);
+  assert.equal(summary.querySelector('code').textContent, tasks[1].task_id);
+  page.get('language-toggle').onclick();
+  assert.equal(copy.textContent, 'Copy task ID');
+  assert.match(page.get('notice').textContent, /manually/);
+
+  let finish;
+  clipboard.writeText = () => new Promise(resolve => { finish = resolve; });
+  const pending = copy.onclick();
+  page.get('tasks').querySelectorAll('button').find(item => item.textContent === 'Back').onclick();
+  assert.equal(page.get('notice').textContent, '', 'a copy notice belongs to just one task');
+  finish();
+  await pending;
+  assert.equal(page.get('notice').textContent, '', 'ignore late clipboard feedback after leaving');
 }
 
 async function taskMemoryKeepsSearchAvailableAtBudgetLimit() {
@@ -513,14 +855,14 @@ async function languageSwitchKeepsDraftAndPreference() {
   const configRequests = requests;
   page.get('language-toggle').onclick();
   assert.equal(page.get('draft-summary').textContent, '1 unsaved change');
-  assert.match(page.get('diff').textContent, /Temperature · default: 0\.2 → 0\.7/);
+  assert.match(page.get('diff').textContent, /Model Name · default: 0\.2 → 0\.7/);
   assert.equal(page.get('save').hidden, false);
   assert.equal(page.run('preview'), preview);
   assert.equal(page.run('settingControls[0]'), input);
   assert.equal(input.value, '0.7');
   assert.equal(requests, configRequests);
   await page.get('save').onclick();
-  assert.deepEqual(saves, [{version:1,changes:{'llm.default.params.llm_temperature':0.7},restore:[]}]);
+  assert.deepEqual(saves, [{version:1,changes:{'llm.default.params.llm_model':'0.7'},restore:[]}]);
 
   const reloaded = setup(handler, undefined, {storage});
   await reloaded.run('browserReady');
@@ -531,6 +873,49 @@ async function languageSwitchKeepsDraftAndPreference() {
   assert.equal(embedded.document.documentElement.lang, 'zh-CN');
   embedded.get('language-toggle').onclick();
   assert.equal(embedded.document.documentElement.lang, 'en');
+}
+
+async function settingsOnlyExposeModelConnections() {
+  const parameters = ['llm_temperature', 'llm_max_tokens', 'llm_timeout', 'llm_max_retries', 'enable_thinking'];
+  const saves = [];
+  const fields = ['default', 'retrieval.fast'].flatMap(name => [
+    {key:`llm.${name}.target`, base:'dashscope', writable:true, options:['openai', 'dashscope']},
+    {...field('model-a'), key:`llm.${name}.params.llm_model`},
+    {...field('https://example.invalid/v1'), key:`llm.${name}.params.llm_base_url`},
+    {...field(''), key:`llm.${name}.params.llm_api_key`, secret:true, configured:true},
+    ...parameters.map(parameter => ({...field(1, 2, true), key:`llm.${name}.params.${parameter}`})),
+  ]);
+  const page = setup(async (action, body) => {
+    if (action === 'read_config') return response({available:true,version:1,apply_state:'applied',fields});
+    assert.equal(action, 'save_config');
+    saves.push(body);
+    return response({applied:true});
+  });
+  await page.run("switchTab('settings')");
+  function assertConnectionsOnly() {
+    const root = page.get('settings-list');
+    assert.equal(root.children.length, 2);
+    assert.ok(root.children.every(group => group.children.length === 3
+      && group.children[2].className === 'row settings-test'));
+    assert.doesNotMatch(root.textContent, /高级参数|Advanced Parameters|温度|Temperature|Token|超时|Timeout|重试|Retries|思考|Thinking/);
+    assert.deepEqual(Array.from(page.run('settingControls.map(control => control.dataset.key)')),
+      fields.filter(entry => !parameters.includes(entry.key.split('.').pop())).map(entry => entry.key));
+    assert.ok(!root.children.some(group => group.children.some(child => child.tag === 'details')));
+  }
+  assertConnectionsOnly();
+  page.get('language-toggle').onclick();
+  assertConnectionsOnly();
+  const provider = page.run('settingControls[0]');
+  provider.value = 'openai';
+  provider.events.input();
+  assertConnectionsOnly();
+  page.get('preview').onclick();
+  assert.doesNotMatch(page.get('diff').textContent, /output budget|任务自身|temperature|llm_max_tokens/);
+  await page.get('save').onclick();
+  assert.deepEqual(saves, [{version:1,changes:{'llm.default.target':'openai'},restore:[]}]);
+  assertConnectionsOnly();
+  await page.run('loadSettings()');
+  assertConnectionsOnly();
 }
 
 async function portalLaunchUsesConfiguredLanguage() {
@@ -583,64 +968,18 @@ async function inFlightDraft() {
     throw Error(action);
   });
   await page.run('loadSettings()');
-  page.run("drafts.set('llm.default.params.llm_temperature', '2'); $('preview').onclick()");
+  page.run("drafts.set('llm.default.params.llm_model', '2'); $('preview').onclick()");
   const pending = page.run("$('save').onclick()");
   await new Promise(resolve => setImmediate(resolve));
-  const input = page.run("settingControls.find(el => el.dataset.key === 'llm.default.params.llm_temperature')");
+  const input = page.run("settingControls.find(el => el.dataset.key === 'llm.default.params.llm_model')");
   assert.equal(input.disabled, true, 'settings inputs must be disabled while saving');
   input.value = '3';
   input.events.input();
-  assert.equal(page.run("drafts.get('llm.default.params.llm_temperature')"), '3');
+  assert.equal(page.run("drafts.get('llm.default.params.llm_model')"), '3');
   release();
   await pending;
-  assert.equal(page.run("drafts.get('llm.default.params.llm_temperature')"), '3', 'newer draft survives save response');
-  assert.equal(page.run("settingControls.find(el => el.dataset.key === 'llm.default.params.llm_temperature').value"), '3');
-}
-
-async function settingsSteppersUseDraftAndValidationFlow() {
-  const numericField=(parameter,base,writable=true)=>({...field(base),
-    key:'llm.default.params.'+parameter,writable});
-  const saves=[];
-  const page=setup(async (action,body)=>{
-    if(action==='read_config')return response({
-      available:true,version:1,apply_state:'applied',fields:[
-        numericField('llm_max_tokens',1),numericField('llm_timeout',0.5),
-        numericField('llm_max_retries',4,false),
-        {...field(0.2), key:'llm.retrieval.fast.params.llm_temperature'},
-      ],
-    });
-    saves.push(body);
-    return response({applied:true});
-  });
-  await page.run("switchTab('settings')");
-  const groups=page.get('settings-list').children;
-  assert.deepEqual(groups.map(group=>group.children[0].children[0].textContent),['主模型','retrieval.fast']);
-  const [advanced,otherAdvanced]=groups.map(group=>group.children.find(el=>el.tag==='details'));
-  assert.equal(advanced.children[0].tag,'summary');
-  assert.equal(advanced.open,false);
-  assert.equal(otherAdvanced.open,false);
-  advanced.open=true;
-  const steppers=advanced.children[1].children.map(box=>box.children.find(el=>el.className==='setting-stepper'));
-  const [tokens,timeout,retries]=steppers;
-  assert.equal(page.get('settings-bar').hidden,true,'clean settings should not show draft controls');
-  assert.equal(tokens.children[0].disabled,true);
-  assert.equal(timeout.children[0].disabled,true,'decrementing a fractional timeout must keep it positive');
-  assert.ok(retries.children.every(control=>control.disabled),'read-only fields disable both step buttons');
-  tokens.children[2].onclick();timeout.children[2].onclick();
-  assert.equal(tokens.children[0].disabled,false);
-  assert.equal(timeout.children[1].value,'1.5');
-  page.run('renderSettings()');
-  const sections=page.get('settings-list').children.map(group=>group.children.find(el=>el.tag==='details'));
-  assert.deepEqual(sections.map(section=>section.open),[true,false]);
-  sections[0].open=false;
-  assert.equal(page.get('settings-bar').hidden,false);
-  page.get('preview').onclick();
-  assert.match(page.get('diff').textContent,/0\.5 → 1\.5/);
-  await page.get('save').onclick();
-  assert.deepEqual(saves,[{version:1,changes:{
-    'llm.default.params.llm_max_tokens':2,'llm.default.params.llm_timeout':1.5,
-  },restore:[]}]);
-  assert.equal(page.get('settings-bar').hidden,true);
+  assert.equal(page.run("drafts.get('llm.default.params.llm_model')"), '3', 'newer draft survives save response');
+  assert.equal(page.run("settingControls.find(el => el.dataset.key === 'llm.default.params.llm_model').value"), '3');
 }
 
 async function settingsRestoreOverrideFromField() {
@@ -660,22 +999,160 @@ async function settingsRestoreOverrideFromField() {
   assert.equal(page.get('configuration-state').textContent,'');
   assert.equal(page.get('diff').textContent,'');
   const group=page.get('settings-list').children[0];
-  const advanced=group.children.find(child=>child.tag==='details');
-  advanced.open=true;
-  const heading=advanced.children[1].children[0].children[0];
+  const heading=group.children[1].children[0].children[0];
   const reset=heading.children[1];
   assert.equal(reset.textContent,'恢复启动值');
   reset.onclick();
   page.get('preview').onclick();
   assert.match(page.get('diff').textContent,/0\.9 → 0\.7/);
   await page.get('save').onclick();
-  assert.deepEqual(saves,[{version:1,changes:{},restore:['llm.default.params.llm_temperature']}]);
+  assert.deepEqual(saves,[{version:1,changes:{},restore:['llm.default.params.llm_model']}]);
   assert.match(page.get('configuration-state').textContent,/尚未应用/);
   assert.equal(page.get('apply-settings').hidden,false);
   await page.get('apply-settings').onclick();
   assert.deepEqual(saves[1],{retry:true});
   assert.equal(page.get('configuration-state').textContent,'');
   assert.equal(page.get('apply-settings').hidden,true);
+}
+
+async function settingsTestConnectionUsesDraftAndKeepsSaveIndependent() {
+  const calls=[];
+  let resolveTest;
+  const page=setup(async (action, body)=>{
+    if(action==='read_config')return response({
+      available:true, version:1, apply_state:'applied', fields:modelFields(),
+    });
+    calls.push({action, body});
+    if(action==='test_config')return new Promise(resolve=>{
+      resolveTest=()=>resolve(response({ok:false}));
+    });
+    if(action==='save_config')return response({version:2, applied:true});
+    throw Error(action);
+  });
+  await page.run("switchTab('settings')");
+  assert.ok(page.run("modelTestControls.get('default')?.button"), 'default model card must expose test button');
+  assert.ok(page.run("modelTestControls.get('alt')?.button"), 'named model card must expose test button');
+  assert.equal(page.run("modelTestControls.has('custom')"), false, 'custom read-only model must not expose test button');
+  const changes={
+    'llm.default.params.llm_model':'draft-model',
+    'llm.default.params.llm_base_url':'https://draft.invalid/v1',
+    'llm.default.params.llm_api_key':'draft-synthetic-key',
+  };
+  page.run("drafts.set('llm.default.params.llm_model','draft-model');"
+    + "drafts.set('llm.default.params.llm_base_url','https://draft.invalid/v1');"
+    + "drafts.set('llm.default.params.llm_api_key','draft-synthetic-key');"
+    + "drafts.set('llm.alt.params.llm_model','other-draft');"
+    + "restores.add('llm.default.target');");
+  const testing=page.run("modelTestControls.get('default').button.onclick()");
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls.at(-1).action,'test_config');
+  assert.deepEqual(calls.at(-1).body,{
+    model:'default', changes, restore:['llm.default.target'],
+  });
+  assert.equal(page.run("modelTestControls.get('default').button.disabled"),true);
+  assert.match(page.run("modelTestControls.get('default').status.textContent"),/正在测试连接/);
+  resolveTest();
+  await testing;
+  assert.equal(
+    page.run("modelTestControls.get('default').status.textContent"),
+    '连接失败，请检查服务地址、API Key 和模型名称。',
+  );
+  assert.equal(page.run("modelTestControls.get('default').button.disabled"),false);
+  page.get('preview').onclick();
+  await page.run("$('save').onclick()");
+  const saveCall=calls.find(call=>call.action==='save_config');
+  assert.ok(saveCall, 'saving must remain available after a failed connection test');
+  assert.deepEqual(saveCall.body.changes,{...changes,'llm.alt.params.llm_model':'other-draft'});
+  assert.deepEqual(saveCall.body.restore,['llm.default.target']);
+  assert.equal(page.run("modelTestControls.get('default').status.textContent"),'');
+}
+
+async function settingsTestConnectionClearsStaleResultsAndShowsErrors() {
+  const pending=[];
+  const page=setup(async (action, body)=>{
+    if(action==='read_config')return response({
+      available:true, version:1, apply_state:'applied', fields:modelFields(),
+    });
+    assert.equal(action,'test_config');
+    return new Promise(resolve=>pending.push({body, resolve}));
+  });
+  await page.run("switchTab('settings')");
+  const first=page.run("modelTestControls.get('default').button.onclick()");
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(pending.length,1);
+  const input=page.run("settingControls.find(el=>el.dataset.key==='llm.default.params.llm_model')");
+  input.value='newer-model';
+  input.events.input();
+  assert.equal(page.run("modelTestControls.get('default').status.textContent"),'');
+  pending[0].resolve(response({ok:true}));
+  await first;
+  assert.equal(
+    page.run("modelTestControls.get('default').status.textContent"),'',
+    'stale result must not overwrite cleared state after edit',
+  );
+  const second=page.run("modelTestControls.get('default').button.onclick()");
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(pending.length,2);
+  assert.deepEqual(pending[1].body.changes,{'llm.default.params.llm_model':'newer-model'});
+  pending[1].resolve(response({ok:true}));
+  await second;
+  assert.equal(page.run("modelTestControls.get('default').status.textContent"),'连接成功');
+  page.get('language-toggle').onclick();
+  assert.equal(page.run("modelTestControls.get('default').status.textContent"),'Connection successful');
+  const third=page.run("modelTestControls.get('default').button.onclick()");
+  await new Promise(resolve=>setImmediate(resolve));
+  pending[2].resolve(response({message:'配置无效'},false,400));
+  await third;
+  assert.match(page.run("modelTestControls.get('default').status.textContent"),/Connection test failed: 配置无效/);
+}
+
+async function sharedPageTestConnectionTargetsSelectedInstance() {
+  const calls=[];
+  const history={state:null,replaceState(state){this.state=state;}};
+  const page=setup(async(action, body)=>{
+    calls.push({action, body});
+    if(action==='read_config'){
+      if(!body.instance_id)return response({instances:['design'],default_instance_id:'design'});
+      return response({available:true, version:1, apply_state:'applied', fields:modelFields()});
+    }
+    if(action==='test_config')return response({ok:true});
+    throw Error(action);
+  }, undefined, {bootstrap:{session_token:'tab-token',shared:true}, history});
+  await page.run('loadSettings()');
+  await page.run("modelTestControls.get('default').button.onclick()");
+  assert.deepEqual(calls.find(call=>call.action==='test_config').body,{
+    instance_id:'design', model:'default', changes:{}, restore:[],
+  });
+  assert.equal(page.run("modelTestControls.get('default').status.textContent"),'连接成功');
+}
+
+async function settingsTestConnectionOnlySendsRequestedModelDrafts() {
+  const calls=[];
+  const page=setup(async (action, body)=>{
+    if(action==='read_config')return response({
+      available:true, version:1, apply_state:'applied', fields:modelFields(),
+    });
+    if(action==='test_config'){calls.push({action, body}); return response({ok:true});}
+    if(action==='save_config'){calls.push({action, body}); return response({version:2, applied:true});}
+    throw Error(action);
+  });
+  await page.run("switchTab('settings')");
+  page.run("drafts.set('llm.default.params.llm_model','draft-model');"
+    +"drafts.set('llm.alt.params.llm_model','other-draft');"
+    +"drafts.set('llm.alt.params.llm_timeout','');");
+  await page.run("modelTestControls.get('default').button.onclick()");
+  assert.deepEqual(calls, [{
+    action:'test_config',
+    body:{model:'default', changes:{'llm.default.params.llm_model':'draft-model'}, restore:[]},
+  }]);
+  assert.equal(page.run("modelTestControls.get('default').status.textContent"),'连接成功');
+  page.get('preview').onclick();
+  assert.equal(page.get('save').hidden,false,'removed parameter drafts must not block saving current connections');
+  await page.run("$('save').onclick()");
+  assert.deepEqual(calls.find(call=>call.action==='save_config').body.changes,{
+    'llm.default.params.llm_model':'draft-model',
+    'llm.alt.params.llm_model':'other-draft',
+  });
 }
 
 async function stalePreview() {
@@ -692,7 +1169,7 @@ async function stalePreview() {
     throw Error(action);
   });
   await page.run('loadSettings()');
-  page.run("drafts.set('llm.default.params.llm_temperature', '2.00'); $('preview').onclick()");
+  page.run("drafts.set('llm.default.params.llm_model', '2'); $('preview').onclick()");
   await page.run("$('save').onclick()");
   version = 2;
   base = 9;
@@ -707,8 +1184,8 @@ async function stalePreview() {
   await page.run("$('save').onclick()");
   assert.equal(saves.length, 2);
   assert.equal(saves[1].version, 2);
-  assert.deepEqual(saves[1].changes, {'llm.default.params.llm_temperature': 2});
-  assert.equal(page.run('drafts.size'), 0, 'saving a normalized number clears the original draft');
+  assert.deepEqual(saves[1].changes, {'llm.default.params.llm_model': '2'});
+  assert.equal(page.run('drafts.size'), 0, 'saving clears the submitted draft');
 }
 
 async function detailContent() {
@@ -762,27 +1239,28 @@ async function rowActionsUseFreshLifecycleAndContent() {
 async function modalDuplicateSubmission() {
   let release, writes = 0;
   const page = setup(async (action,body) => {
-    if (action !== 'add') throw Error(action);
-    assert.deepEqual(body,{content:'new memory',scope:{},system_metadata:{project:'demo'}});
+    if (action === 'get') return response({...unit('original memory'),lifecycle:'active'});
+    assert.equal(action,'update');
+    assert.deepEqual(body.patch,{content:'corrected memory'});
     writes++;
     return new Promise(resolve => {
-      release = () => resolve(response([unit('new memory')]));
+      release = () => resolve(response(unit('corrected memory')));
     });
   });
-  await page.run("openAdd()");
-  assert.equal(page.get('new-memory-agent').value,'rail-agent');
-  assert.equal(page.get('new-memory-agent').readOnly,true);
-  page.run("$('new-memory').value = 'new memory'; $('new-memory-project').value = 'demo'");
-  const first = page.run("$('add-form').onsubmit({preventDefault(){}})");
+  await page.run("openCorrection({ref:recordKey({},'r')})");
+  page.run("$('new-memory').value = 'corrected memory'");
+  await page.run("$('correction-form').onsubmit({preventDefault(){}})");
+  assert.equal(writes,0,'previewing a correction must not write');
+  const first = page.run("$('correction-form').onsubmit({preventDefault(){}})");
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(page.get('submit-memory').disabled, true);
   assert.equal(page.get('close-memory-dialog').disabled, true);
-  await page.run("$('add-form').onsubmit({preventDefault(){}})");
+  await page.run("$('correction-form').onsubmit({preventDefault(){}})");
   assert.equal(writes, 1, 'repeated submission while saving must not write twice');
   release();
   await first;
   assert.equal(page.get('memory-dialog').open, false);
-  assert.match(page.get('notice').textContent, /已保存 1 条记忆/);
+  assert.match(page.get('notice').textContent, /已创建纠正版本/);
 }
 
 function rowControls(row) {
@@ -874,6 +1352,70 @@ async function freshCopy(){
   page.run("cards('memory-list',[{ref:recordKey({},'r'),content:'old cache'}]);checked.add(recordKey({},'r'))");
   await page.run("exportSelected('copy')");assert.deepEqual(page.copied,['fresh authorized text']);
 }
+async function markdownExportWithSource() {
+  let oldContent = '700';
+  let revoked = false;
+  const page = setup(async (action, {unit_id}) => {
+    assert.equal(action, 'get');
+    if (unit_id === 'old' && revoked) return response({message:'access revoked'}, false, 403);
+    const current = unit_id === 'new';
+    return response({
+      ...unit(current ? '650\nreceipt required' : oldContent), id:unit_id,
+      scope:{session:'private-session'}, source_ref:'private-ref',
+      lifecycle:current ? 'active' : 'superseded',
+      system_metadata:current ? {source_app:'Finance\n[team](url)'} : {},
+      temporal:{t_ingest:'2026-12-21T03:00:00Z'},
+    });
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  // Capture the actual download without changing the host's URL or document.
+  page.run(`
+    const downloads = [];
+    URL = class extends URL {
+      static createObjectURL(blob) { return blob; }
+      static revokeObjectURL() {}
+    };
+    document.body = {append(link) {
+      link.click = () => downloads.push({file:link.download, blob:link.href});
+      link.remove = () => {};
+    }};
+    const selected = ['new','old'].map(id => ({ref:recordKey({}, id), content:'stale', lifecycle:'active'}));
+    cards('memory-list', selected);
+    for (const item of selected) checked.add(item.ref);
+    updateSelection();
+  `);
+  const button = page.get('export-with-source');
+  assert.equal(button.textContent, '导出带来源的 Markdown');
+  const pending = button.onclick();
+  assert.equal(button.disabled, true);
+  await pending;
+  const downloads = page.run('downloads');
+  assert.equal(downloads.length, 1);
+  assert.match(downloads[0].file, /-with-source\.md$/);
+  const markdown = await downloads[0].blob.text();
+  assert.match(markdown, /^> \*\*有效\*\* · 来源应用：Finance \\\[team\\\]\\\(url\\\) · 记录时间：[^\n]*2026/);
+  assert.match(markdown, /\n>\n> 650\n> receipt required\n\n---\n\n> \*\*已纠正旧版本\*\* · 来源应用：未标注来源/);
+  assert.ok(markdown.endsWith('\n>\n> 700'));
+  assert.doesNotMatch(markdown, /stale|private-|unit_id/);
+  await page.get('export-selected').onclick();
+  assert.equal(await downloads[1].blob.text(), '650\nreceipt required\n\n---\n\n700');
+  revoked = true;
+  await button.onclick();
+  assert.equal(downloads.length, 2, 'a failed second read must not download the first record');
+  assert.match(page.get('notice').textContent, /access revoked/);
+  assert.equal(button.disabled, false);
+  // Exercise the actual download with an unterminated code block before the active version.
+  revoked = false;
+  oldContent = '```js\nconst limit = 700;';
+  page.run('rows.memories.reverse()');
+  await button.onclick();
+  const fenced = await downloads[2].blob.text();
+  assert.match(fenced, /const limit = 700;[\s\S]+\*\*有效\*\*/);
+  if (process.argv[3]) fs.writeFileSync(process.argv[3], fenced);
+  page.get('language-toggle').onclick();
+  const experience = page.run("markdownWithSource(experienceRow({content:'note', updated_at:null}))");
+  assert.equal(experience, '> **Active** · Source App: Source Unknown · Updated: Time not recorded\n>\n> note');
+}
 async function overviewCountsAndFailure(){
   let fail=false, empty=false, overviewCalls=0, listCalls=0;
   const selections=[];
@@ -905,6 +1447,10 @@ async function overviewCountsAndFailure(){
   assert.match(page.get('activity-peak').textContent,/峰值 10 条/);
   const cells=page.get('activity-days').children.filter(el=>el.tag==='button');
   assert.equal(cells.length,365);
+  assert.equal(page.get('calendar-panel').style['--activity-day-count'],'365');
+  const monthTicks=page.get('activity-xaxis').children;
+  const november=monthTicks.find(tick=>tick.textContent==='11月');
+  assert.equal(november.style.gridColumn,'243 / 273','November must span its own daily columns');
   assert.ok(cells[0].className.includes('heat-2'));assert.ok(cells.at(-1).className.includes('heat-4'));
   assert.equal(cells.at(-1).children[0].style.height,'100%');
   assert.equal(cells.at(-1).tabIndex,0);
@@ -944,10 +1490,14 @@ async function overviewCountsAndFailure(){
   // Time-range switching, month focusing, and table-view toggle
   page.get('activity-range-30').onclick();
   assert.equal(page.get('activity-days').children.length,30);
+  assert.equal(page.get('calendar-panel').style['--activity-day-count'],'30');
+  assert.equal(page.get('activity-xaxis').children[0].style.gridColumn,'1 / span 1');
+  assert.equal(page.get('activity-xaxis').children.at(-1).style.gridColumn,'30 / span 1');
   assert.equal(page.get('activity-range-30')['aria-pressed'],'true');
   page.get('activity-months').children[0].onclick();
   assert.equal(page.get('activity-months').children[0]['aria-pressed'],'true');
   assert.ok(page.get('activity-days').children.length<=31&&page.get('activity-days').children.length>=28);
+  assert.equal(page.get('calendar-panel').style['--activity-day-count'],String(page.get('activity-days').children.length));
   page.get('activity-range-365').onclick();
   assert.equal(page.get('activity-days').children.length,365);
   assert.equal(page.get('activity-table-wrap').hidden,true);
@@ -994,18 +1544,24 @@ async function overviewCountsAndFailure(){
   fail=true;await page.run('loadOverview()');assert.equal(page.get('stat-all').textContent,'—');assert.match(page.get('overview-error').textContent,/unavailable/);
   assert.equal(page.get('calendar-panel').hidden,true);assert.equal(page.get('overview-sources').children.length,0);
 }
-async function topicShortcutsUseExistingFilters(){
+async function topicShortcutsResetFilters(){
   const requests=[];
   const page=setup(async action=>{throw Error(action);},async body=>{if(body.limit===20)requests.push(body);return response({items:[],count:0,snapshot:'s',sources:[],agents:[],projects:[],tiers:[],memory_classes:[]});});
   await new Promise(resolve=>setImmediate(resolve));
-  page.run("setFilterValue('source','my-app');setFilterValue('agent','my-agent');setFilterValue('project','my-project');$('lifecycle').value='forgotten';$('memory-filter').value='keyword';offset=40;snapshot='old'");
+  await page.run("switchTab('memories')");
   assert.match(html, /id="topic-experience"[^>]*>经验记忆<\/button>\s*<button id="topic-video"[^>]*>视频记忆<\/button>/);
   const fixedTopics=[['team','team_memory',null,undefined],['profile','user_profile',null,undefined],
     ['knowledge',['long_term_memory','project_memory'],'semantic',undefined],['experience',null,null,'experience']];
+  const seedFilters="setFilterValue('source','my-app');setFilterValue('agent','my-agent');setFilterValue('project','my-project');$('experience-category').value='lesson';$('lifecycle').value='forgotten';$('memory-filter').value='keyword';setFilterValue('memory-class','custom-class');setFilterValue('tier','working');setFilterValue('search-source','my-app');$('top-k').value='37';offset=40;snapshot='old'";
   for(const [name,memoryClass,tier,memoryType]of [...fixedTopics,['all',null,null,undefined]]){
+    page.run(seedFilters);
     await page.get('topic-'+name).onclick();const body=requests.at(-1);
     assert.deepEqual(body.memory_class,memoryClass);assert.equal(body.tier,tier);assert.equal(body.memory_type,memoryType);assert.equal(body.offset,0);assert.equal(body.snapshot,null);
-    assert.equal(body.source,'my-app');assert.equal(body.agent,'my-agent');assert.equal(body.project,'my-project');assert.equal(body.lifecycle,'forgotten');assert.equal(body.query,'keyword');
+    assert.equal(body.source,null);assert.equal(body.agent,null);assert.equal(body.project,null);assert.equal(body.lifecycle,'active');assert.equal(body.query,'');
+    assert.equal(page.get('source').value,'*');assert.equal(page.get('agent').value,'*');assert.equal(page.get('project').value,'*');assert.equal(page.get('experience-category').value,'*');
+    assert.equal(page.get('lifecycle').value,'active');assert.equal(page.get('memory-filter').value,'');assert.equal(page.get('search-source').value,'*');assert.equal(page.get('top-k').value,'10');
+    assert.equal(page.get('memory-class').value,typeof memoryClass==='string'?memoryClass:'*');assert.equal(page.get('tier').value,tier??'*');
+    assert.equal(page.get('filter-count').textContent,'· 1 项筛选');
     assert.equal(page.get('topic-'+name)['aria-pressed'],'true','empty facets must retain the requested shortcut');
     assert.equal(page.get('tab-memories')['aria-selected'],'true','category selection keeps the memory library selected');
     assert.equal(page.get('memory-page-title').textContent,'记忆仓库');
@@ -1023,22 +1579,118 @@ async function topicShortcutsUseExistingFilters(){
     assert.equal(page.run('activeTab'),name,'reset must keep the current category');assert.equal(page.get('topic-'+name)['aria-pressed'],'true');
   }
   await page.run("switchTab('memories')");assert.equal(page.get('tier-filter').hidden,false);assert.equal(page.get('class-filter').hidden,false);
+  page.run("setFilterValue('source','my-app');$('memory-filter').value='stale';$('lifecycle').value='forgotten'");
   const requestsBeforeVideo = requests.length;
   await page.get('topic-video').onclick();
   assert.equal(page.run('activeTab'),'video');assert.equal(page.get('topic-video')['aria-pressed'],'true');
   assert.equal(page.get('tab-memories')['aria-selected'],'true','video topic keeps the memory library selected');
   assert.equal(page.get('browse-results').hidden,true,'video topic hides document memory list');
-  assert.equal(page.get('open-add').hidden,true,'video topic hides text add-memory button');
   assert.equal(page.get('search-modes').hidden,true,'video topic hides semantic search toggle');
   assert.equal(requests.length,requestsBeforeVideo,'switching to video topic must not list document memories');
+  assert.equal(page.get('source').value,'*');assert.equal(page.get('lifecycle').value,'active');assert.equal(page.get('memory-filter').value,'');
   await page.get('topic-all').onclick();
+  assert.equal(requests.at(-1).source,null);assert.equal(requests.at(-1).lifecycle,'active');assert.equal(requests.at(-1).query,'');
   assert.equal(page.get('browse-results').hidden,false,'all memories shows document memory list');
-  assert.equal(page.get('open-add').hidden,false);
   page.get('filter-toggle').onclick();
   assert.equal(page.get('more-filters').hidden,false);
   assert.equal(page.get('filter-toggle')['aria-expanded'],'true');
   await page.run("switchTab('search')");assert.equal(page.run('activeTab'),'memories');assert.equal(page.run('searchMode'),'semantic');assert.equal(page.get('semantic-results').hidden,false);assert.equal(page.get('browse-results').hidden,true);
   assert.equal(page.get('filter-toggle')['aria-expanded'],'false');
+}
+async function leftPageSwitchResetsMemoryFilters(){
+  const requests=[],searches=[];
+  const page=setup(async(action,body)=>{
+    if(action==='search'){searches.push(body);return response({items:[],scores_comparable:false});}
+    throw Error(action);
+  },async body=>{
+    if(body.limit===20)requests.push(body);
+    return response({items:[],count:0,snapshot:'s',sources:['my-app'],agents:[['my-agent','my-agent']],projects:['my-project'],tiers:[],memory_classes:['custom-class'],lifecycle_counts:{active:0,superseded:0,forgotten:0,archived:0}});
+  });
+  await new Promise(resolve=>setImmediate(resolve));
+  await page.run("switchTab('memories')");
+  page.run("setFilterValue('source','my-app');setFilterValue('agent','my-agent');setFilterValue('project','my-project');setFilterValue('experience-category','lesson');$('lifecycle').value='forgotten';$('memory-filter').value='keyword';setFilterValue('memory-class','custom-class');setFilterValue('tier','working');setFilterValue('search-source','my-app');$('top-k').value='37'");
+  page.run("setSearchMode('semantic')");
+  await page.run("$('search-form').onsubmit({preventDefault(){}})");
+  assert.equal(page.run('hasSearched'),true);assert.equal(page.get('search-count').textContent,'找到 0 条记忆');
+  assert.match(page.get('search-explanation').textContent,/同一范围内排序/);
+  await page.run("switchTab('tasks')");
+  assert.equal(page.get('source').value,'*');assert.equal(page.get('agent').value,'*');assert.equal(page.get('project').value,'*');assert.equal(page.get('experience-category').value,'*');
+  assert.equal(page.get('lifecycle').value,'active');assert.equal(page.get('memory-filter').value,'');assert.equal(page.get('memory-class').value,'*');assert.equal(page.get('tier').value,'*');
+  assert.equal(page.get('search-source').value,'*');assert.equal(page.get('top-k').value,'10');assert.equal(page.run('searchMode'),'text');assert.equal(page.run('hasSearched'),false);
+  assert.equal(page.get('search-count').textContent,'尚未开始检索');assert.equal(page.get('search-list').children.length,0);
+  assert.match(page.get('search-explanation').textContent,/输入问题后检索/);
+  page.run("setFilterValue('source','my-app');$('lifecycle').value='forgotten';$('memory-filter').value='stale'");
+  await page.run("switchTab('memories')");
+  let body=requests.at(-1);
+  assert.equal(body.source,null);assert.equal(body.agent,null);assert.equal(body.project,null);assert.equal(body.lifecycle,'active');assert.equal(body.query,'');assert.equal(body.tier,null);assert.equal(body.memory_class,null);
+  assert.equal(page.get('source').value,'*');assert.equal(page.get('filter-count').textContent,'· 1 项筛选');
+  page.run("setFilterValue('source','my-app');$('lifecycle').value='forgotten';$('memory-filter').value='stale'");await page.run('loadMemories(true)');
+  await page.run("switchTab('overview')");
+  assert.equal(page.run('activeTab'),'overview');assert.equal(page.get('source').value,'*');assert.equal(page.get('lifecycle').value,'active');assert.equal(page.get('memory-filter').value,'');
+  page.run("setFilterValue('source','my-app');$('lifecycle').value='forgotten';$('memory-filter').value='stale'");
+  await page.run("switchTab('memories')");
+  body=requests.at(-1);
+  assert.equal(body.source,null);assert.equal(body.lifecycle,'active');assert.equal(body.query,'');
+  page.run("setFilterValue('source','my-app');$('lifecycle').value='forgotten';$('memory-filter').value='keyword';setFilterValue('memory-class','custom-class');setFilterValue('tier','working')");await page.run('loadMemories(true)');
+  await page.get('topic-all').onclick();
+  assert.equal(page.get('source').value,'my-app');assert.equal(page.get('lifecycle').value,'forgotten');assert.equal(page.get('memory-filter').value,'keyword');assert.equal(page.get('memory-class').value,'custom-class');assert.equal(page.get('tier').value,'working');
+  assert.equal(requests.at(-1).source,'my-app');assert.equal(requests.at(-1).lifecycle,'forgotten');assert.equal(requests.at(-1).query,'keyword');assert.equal(requests.at(-1).memory_class,'custom-class');assert.equal(requests.at(-1).tier,'working');
+  await page.run("switchTab('memories')");
+  assert.equal(page.get('source').value,'my-app');assert.equal(page.get('lifecycle').value,'forgotten');assert.equal(page.get('memory-filter').value,'keyword');assert.equal(page.get('memory-class').value,'custom-class');assert.equal(page.get('tier').value,'working');
+  assert.equal(requests.at(-1).source,'my-app');assert.equal(requests.at(-1).query,'keyword');assert.equal(requests.at(-1).memory_class,'custom-class');assert.equal(requests.at(-1).tier,'working');
+  await page.get('topic-team').onclick();assert.equal(page.get('source').value,'*');assert.equal(page.get('lifecycle').value,'active');
+  page.run("setFilterValue('project','my-project');$('memory-filter').value='team-key'");await page.run('loadMemories(true)');
+  await page.get('topic-team').onclick();
+  assert.equal(page.get('project').value,'my-project');assert.equal(page.get('memory-filter').value,'team-key');
+  assert.equal(requests.at(-1).project,'my-project');assert.equal(requests.at(-1).query,'team-key');assert.equal(requests.at(-1).memory_class,'team_memory');
+  await page.get('topic-all').onclick();
+  page.run("setFilterValue('project','my-project');$('memory-filter').value='all-key';offset=40;snapshot='old';memoryPage=1");
+  await page.get('topic-all').onclick();
+  assert.equal(page.get('project').value,'my-project');assert.equal(page.get('memory-filter').value,'all-key');
+  assert.equal(requests.at(-1).project,'my-project');assert.equal(requests.at(-1).query,'all-key');assert.equal(requests.at(-1).memory_class,null);
+  assert.equal(requests.at(-1).offset,0,'re-selecting the active topic keeps filters but returns to the first page');
+  assert.equal(requests.at(-1).snapshot,null);assert.equal(page.run('offset'),0);assert.equal(page.run('memoryPage'),0);
+}
+async function resetButtonClearsMemoryFiltersAndSearch(){
+  const requests=[];
+  const page=setup(async action=>{if(action==='search')return response({items:[],scores_comparable:false});throw Error(action);},async body=>{
+    if(body.limit===20)requests.push(body);
+    return response({items:[],count:0,snapshot:'s',sources:['my-app'],agents:[['my-agent','my-agent']],projects:['my-project'],tiers:[],memory_classes:['custom-class'],lifecycle_counts:{active:0,superseded:0,forgotten:0,archived:0}});
+  });
+  await new Promise(resolve=>setImmediate(resolve));
+  await page.run("switchTab('memories')");
+  page.run("setFilterValue('source','my-app');setFilterValue('agent','my-agent');setFilterValue('project','my-project');$('experience-category').value='lesson';$('lifecycle').value='forgotten';$('memory-filter').value='keyword';setFilterValue('memory-class','custom-class');setFilterValue('tier','working');setFilterValue('search-source','my-app');$('top-k').value='37'");
+  page.run("setSearchMode('semantic')");
+  await page.run("$('search-form').onsubmit({preventDefault(){}})");
+  assert.equal(page.run('hasSearched'),true);
+  assert.equal(page.get('search-count').textContent,'找到 0 条记忆');assert.match(page.get('search-explanation').textContent,/同一范围内排序/);
+  const before=requests.length;
+  await page.run("$('reset-filters').onclick()");
+  assert.equal(requests.length,before+1);
+  const body=requests.at(-1);
+  assert.equal(body.source,null);assert.equal(body.agent,null);assert.equal(body.project,null);assert.equal(body.lifecycle,'active');assert.equal(body.query,'');assert.equal(body.memory_class,null);assert.equal(body.tier,null);assert.equal(body.offset,0);assert.equal(body.snapshot,null);
+  assert.equal(page.get('source').value,'*');assert.equal(page.get('agent').value,'*');assert.equal(page.get('project').value,'*');assert.equal(page.get('experience-category').value,'*');
+  assert.equal(page.get('lifecycle').value,'active');assert.equal(page.get('memory-filter').value,'');assert.equal(page.get('memory-class').value,'*');assert.equal(page.get('tier').value,'*');
+  assert.equal(page.get('search-source').value,'*');assert.equal(page.get('top-k').value,'10');assert.equal(page.run('searchMode'),'text');assert.equal(page.run('hasSearched'),false);
+  assert.equal(page.get('search-count').textContent,'尚未开始检索');assert.equal(page.get('search-list').children.length,0);assert.match(page.get('search-explanation').textContent,/输入问题后检索/);
+  assert.equal(page.get('filter-count').textContent,'· 1 项筛选');
+}
+async function overviewJumpResetsMemoryFiltersAndSearch(){
+  const requests=[];
+  const page=setup(async action=>{throw Error(action);},async body=>{
+    if(body.limit===20)requests.push(body);
+    return response({items:[],count:0,snapshot:'s',sources:['my-app'],agents:[['my-agent','my-agent']],projects:['my-project'],tiers:[],memory_classes:['custom-class'],lifecycle_counts:{active:0,superseded:0,forgotten:0,archived:0}});
+  });
+  await new Promise(resolve=>setImmediate(resolve));
+  page.run("setFilterValue('source','my-app');setFilterValue('agent','my-agent');setFilterValue('project','my-project');$('experience-category').value='lesson';$('lifecycle').value='forgotten';$('memory-filter').value='keyword';setFilterValue('memory-class','custom-class');setFilterValue('tier','working');setFilterValue('search-source','my-app');$('top-k').value='37';setSearchMode('semantic');$('search-list').append('stale')");
+  assert.equal(page.run('activeTab'),'overview');assert.equal(page.run('searchMode'),'semantic');
+  await page.get('metric-forgotten').onclick();
+  const body=requests.at(-1);
+  assert.equal(body.lifecycle,'forgotten');assert.equal(body.source,null);assert.equal(body.agent,null);assert.equal(body.project,null);assert.equal(body.query,'');assert.equal(body.memory_class,null);assert.equal(body.tier,null);assert.equal(body.offset,0);assert.equal(body.snapshot,null);
+  assert.equal(page.run('activeTab'),'memories');assert.equal(page.get('lifecycle').value,'forgotten');assert.equal(page.get('source').value,'*');assert.equal(page.get('agent').value,'*');assert.equal(page.get('project').value,'*');assert.equal(page.get('experience-category').value,'*');
+  assert.equal(page.get('memory-filter').value,'');assert.equal(page.get('memory-class').value,'*');assert.equal(page.get('tier').value,'*');assert.equal(page.get('search-source').value,'*');assert.equal(page.get('top-k').value,'10');
+  assert.equal(page.run('searchMode'),'text');assert.equal(page.run('hasSearched'),false);assert.equal(page.get('search-count').textContent,'尚未开始检索');assert.equal(page.get('search-list').children.length,0);assert.match(page.get('search-explanation').textContent,/输入问题后检索/);
+  assert.equal(page.get('filter-count').textContent,'· 1 项筛选');
 }
 async function unifiedSearchKeepsScopesSeparate(){
   const calls=[];const page=setup(async(action,body)=>{if(action==='search'){calls.push(body);return response({items:[],scores_comparable:false});}throw Error(action);});
@@ -1119,7 +1771,7 @@ async function sharedPageManagesBothInstances(){
   assert.deepEqual(picker.options.map(option=>option.value),['design','engineering']);
   assert.equal(picker.value,'design');
   assert.equal(page.get('configuration-instance-source').hidden,false);
-  const key='llm.default.params.llm_temperature';
+  const key='llm.default.params.llm_model';
   const preview=value=>page.run(`drafts.set('${key}','${value}'); $('preview').onclick()`);
   const switchTo=id=>{picker.value=id;return picker.onchange();};
   preview('0.3');
@@ -1137,7 +1789,7 @@ async function sharedPageManagesBothInstances(){
   assert.equal(picker.value,'engineering');
   releaseSave();
   await pending;
-  assert.deepEqual(saves,[{instance_id:'engineering',version:1,changes:{[key]:0.8},restore:[]}]);
+  assert.deepEqual(saves,[{instance_id:'engineering',version:1,changes:{[key]:'0.8'},restore:[]}]);
   assert.match(page.get('draft-summary').textContent,/其他实例还有 1 项未保存/);
   await switchTo('design');
   assert.equal(page.run(`drafts.get('${key}')`),'0.3');
@@ -1147,7 +1799,7 @@ async function sharedPageManagesBothInstances(){
   await switchTo('engineering');
   releaseRead();
   await older;
-  assert.equal(page.run('fields[0].base'),0.7,'late read must not replace selected instance');
+  assert.equal(page.run('fields[0].base'),'0.7','late read must not replace selected instance');
   assert.equal(page.run('version'),1,'late read must not replace selected instance version');
 
   instances=['engineering'];
@@ -1155,7 +1807,7 @@ async function sharedPageManagesBothInstances(){
   await reloaded.run('loadSettings()');
   assert.equal(reloaded.get('configuration-instance').hidden,false);
   assert.deepEqual(reloaded.get('settings-instance').options.map(o=>o.value),['engineering']);
-  assert.equal(reloaded.run('fields[0].base'),0.7);
+  assert.equal(reloaded.run('fields[0].base'),'0.7');
   assert.ok(tokens.length&&tokens.every(token=>token==='tab-token'));
 }
 async function experienceTabHandlesBootstrapFailure() {
@@ -1192,7 +1844,6 @@ async function experiencesUseReadOnlyDetailAndBoundSession() {
   await page.run("switchTab('experience')");
   assert.equal(page.get('browse-results').hidden,false);
   assert.equal(page.get('memories').hidden,false);
-  assert.equal(page.get('open-add').hidden,true);
   assert.match(page.get('memory-list').textContent,/Review CI.*dev.*Read the failure output/);
   const heading=page.get('memory-list').children[0].children[1].children[0];
   assert.equal(heading.children[1].textContent,'有效');
@@ -1227,11 +1878,10 @@ async function experiencesUseReadOnlyDetailAndBoundSession() {
   assert.match(page.get('experience-detail').textContent,/When to use/);
   await page.get('next').onclick();
   assert.deepEqual(calls.at(-1),['experience_list',{query:'failure',category:'dev',source:null,agent:null,project:null,lifecycle:'active',offset:20,limit:20}]);
-  assert.equal(page.get('page-info').textContent,'21–21 / 21');
+  assert.equal(page.get('page-info').textContent,'Page 2 of 2');
   page.run("cards('memory-list',[])");
   assert.doesNotMatch(page.get('memory-list').textContent,/Add Memory/i);
   await page.get('topic-all').onclick();
-  assert.equal(page.get('open-add').hidden,false);
   assert.equal(page.get('browse-results').hidden,false);
   assert.equal(page.get('experience-category-field').hidden,true);
   const reloaded = setup(handler,undefined,{history,onHeaders:headers=>tokens.push(headers['X-Memory-Portal-Session'])});
@@ -1527,7 +2177,75 @@ async function profileSummaryUpdateUsesExistingJobs() {
   assert.equal(button.disabled, false);
 }
 
-async function workBuddyAuthorizationSurvivesAutomaticConnectionRefresh() {
+async function swarmConnectionsRequireExplicitRestoreConsent() {
+  const client = {host:'codex', variant:'', status:'available', found:true, target:'probe'};
+  const state = {availability:'ready', clients:[client], auto_connect:false,
+    scanned:true, busy:false, issues:[], swarm_managed:true, swarm_restore:[], swarm_pending:[]};
+  const actions = [];
+  const page = setup((verb, body) => {
+    assert.equal(verb, 'agent_connections');
+    actions.push(body);
+    return response(state);
+  });
+  await page.run("switchTab('agents')");
+  const connect = () => page.get('agent-cards').children[0].children[1].onclick();
+  await connect();
+  assert.equal(page.get('agent-consent-dialog').open, true);
+  assert.equal(page.get('agent-swarm-consent').hidden, false);
+  assert.equal(page.get('agent-swarm-restore').checked, false);
+  page.get('agent-swarm-restore').checked = true;
+  await page.get('agent-confirm-enable').onclick();
+  assert.equal(actions.at(-1).swarm_restore, true);
+  await connect();
+  assert.equal(page.get('agent-swarm-restore').checked, false);
+  await page.get('agent-confirm-enable').onclick();
+  assert.equal(actions.at(-1).swarm_restore, undefined);
+  await connect();
+  page.get('agent-swarm-restore').checked = true;
+  state.busy = true;
+  await page.get('agent-confirm-enable').onclick();
+  state.busy = false;
+  state.confirmation = {
+    host:'codex', target:'probe', replacement_token:'a'.repeat(64), items:[],
+  };
+  await page.run('loadAgents()');
+  assert.equal(page.get('agent-replace-dialog').open, true);
+  delete state.confirmation;
+  await page.get('agent-confirm-replace').onclick();
+  assert.equal(actions.at(-1).swarm_restore, true);
+  assert.equal(actions.at(-1).replacement_token, 'a'.repeat(64));
+  Object.assign(client, {status:'connected', target:'codex-example', verify_target:'codex-example'});
+  state.worker_connections = [];
+  await page.run('loadAgents()');
+  const buttons = () => page.get('agent-cards').children[0].children[1].children;
+  assert.equal(buttons().length, 2, 'Existing connections only offer verify and disconnect');
+  state.worker_connections = ['codex-example'];
+  state.issues = ['restore_not_saved'];
+  await page.run('loadAgents()');
+  assert.equal(buttons().length, 3);
+  assert.equal(page.get('agent-message').textContent, page.run("textOf(msg('agentRestoreNotSaved'))"));
+  state.issues = [];
+  await buttons()[1].onclick();
+  assert.equal(actions.at(-1).action, 'set_restore');
+  assert.equal(actions.at(-1).swarm_restore, true);
+  state.swarm_pending = [{target:'codex-example', state:'cleanup'}];
+  state.swarm_restore = ['codex-example'];
+  state.clients = [{host:'dsh', variant:'desktop', status:'cleanup', found:true, target:null}];
+  await page.run('loadAgents()');
+  const pending = page.get('agent-cards').children[0];
+  assert.equal(pending.children[0].children[2].textContent, '待清理');
+  assert.equal(pending.children[1].className, 'agent-note');
+  assert.equal(pending.children.length, 2, 'A pending cleanup excludes live connection actions');
+  assert.equal(page.get('agent-swarm-pending').hidden, false);
+  assert.match(page.get('agent-swarm-message').textContent, /codex-example/);
+  await page.get('agent-swarm-options').children[0].onclick();
+  assert.equal(actions.at(-1).action, 'set_restore');
+  assert.equal(actions.at(-1).swarm_restore, false);
+  await page.get('agent-swarm-retry').onclick();
+  assert.equal(actions.at(-1).action, 'retry_swarm');
+}
+
+async function workBuddyConnectsDirectlyAndShowsClientAuthorization() {
   for (const variant of ['community', 'enterprise']) {
     const client = {host:'workbuddy', variant, status:'available', found:true, target:'probe'};
     const state = {availability:'ready', clients:[client], auto_connect:true,
@@ -1536,7 +2254,11 @@ async function workBuddyAuthorizationSurvivesAutomaticConnectionRefresh() {
     const page = setup((verb, body) => {
       assert.equal(verb, 'agent_connections');
       actions.push(body.action);
-      if (body.action === 'connect') Object.assign(client, {status:'connected', target:'install'});
+      if (body.action === 'connect') {
+        assert.equal(body.target, 'probe');
+        Object.assign(client, {status:'connected', target:'install',
+          verify_target:'install', connect_target:'probe'});
+      }
       return response(state);
     });
     await page.run("switchTab('agents')");
@@ -1546,16 +2268,100 @@ async function workBuddyAuthorizationSurvivesAutomaticConnectionRefresh() {
       continue;
     }
     await page.get('agent-cards').children[0].children[1].onclick();
-    assert.equal(page.get('agent-consent-dialog').open, true);
-    assert.equal(page.get('agent-workbuddy-authorization').hidden, false);
-    assert.match(page.get('agent-workbuddy-authorization').textContent, /连接器管理页.*自定义连接器.*授权/);
-    assert.equal(actions.includes('connect'), false);
-    await page.run('loadAgents()');
-    assert.equal(page.get('agent-consent-dialog').open, true, 'status refresh must keep the WorkBuddy reminder open');
-    await page.get('agent-confirm-enable').onclick();
     assert.equal(actions.filter(action => action === 'connect').length, 1);
-    assert.match(page.get('agent-cards').textContent, /自定义连接器/);
+    assert.ok(!page.get('agent-consent-dialog').open);
+    assert.match(page.get('agent-cards').textContent, /连接器管理页.*自定义连接器.*授权/);
+    const buttons = page.get('agent-cards').children[0].children
+      .find(child => child.className === 'agent-actions').children;
+    assert.equal(
+      buttons.some(button => ['接入', '重新接入'].includes(button.textContent)),
+      false,
+      'a connected card must not also offer another connect action'
+    );
+    assert.ok(buttons.some(button => button.textContent === '验证连接'));
+    assert.ok(buttons.some(button => button.textContent === '断开接入'));
   }
+}
+
+async function agentReplacementWaitsForExplicitConfirmation() {
+  const target = 'hermes-probe';
+  const client = {
+    host:'hermes', variant:'default', status:'available', found:true, target,
+  };
+  const state = {
+    availability:'ready', clients:[client], scanned:true, busy:false, issues:[],
+  };
+  const requests = [];
+  let releaseReplacement;
+  const page = setup((verb, body) => {
+    assert.equal(verb, 'agent_connections');
+    requests.push(body);
+    if (body.action !== 'connect') return response(state);
+    if (body.action === 'connect' && !body.replace) {
+      state.issues = ['replacement_required'];
+      state.confirmation = {
+        host:'hermes', target,
+        items:[{
+          layer:'mcp', action:'replace', name:'jiuwen-memory',
+          path:'/tmp/hermes/config.yaml',
+        }],
+        replacement_token:'a'.repeat(64),
+      };
+      return response(state);
+    }
+    assert.equal(body.action, 'connect');
+    assert.equal(body.target, target);
+    assert.equal(body.replace, true);
+    assert.equal(body.replacement_token, 'a'.repeat(64));
+    state.busy = true;
+    return new Promise(resolve => {
+      releaseReplacement = () => {
+        state.busy = false;
+        state.issues = [];
+        delete state.confirmation;
+        Object.assign(client, {
+          status:'connected', target:'hermes-install', verify_target:'hermes-install',
+          connect_target:target,
+        });
+        resolve(response(state));
+      };
+    });
+  });
+  const connectButton = () => page.get('agent-cards').children[0].children
+    .find(child => child.tag === 'button');
+  const connectRequests = () => requests.filter(body => body.action === 'connect');
+
+  await page.run("switchTab('agents')");
+  await connectButton().onclick();
+  assert.equal(page.get('agent-replace-dialog').open, true);
+  assert.match(
+    page.get('agent-replace-entries').textContent,
+    /\[mcp\] replace jiuwen-memory.*\/tmp\/hermes\/config\.yaml/
+  );
+  assert.equal(connectRequests().length, 1);
+
+  page.get('agent-cancel-replace').onclick();
+  assert.equal(page.get('agent-replace-dialog').open, false);
+  assert.equal(connectRequests().length, 1, 'cancel must not submit another connect request');
+
+  await connectButton().onclick();
+  assert.equal(page.get('agent-replace-dialog').open, true);
+  assert.equal(page.run('agentSending'), false);
+  assert.notEqual(page.run('agentReplacement'), null);
+  const pending = page.get('agent-confirm-replace').onclick();
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(connectRequests().length, 3);
+  assert.equal(connectRequests()[2].replace, true);
+  assert.equal(connectRequests()[2].replacement_token, 'a'.repeat(64));
+  assert.equal(page.run('agentState.issues.length'), 0);
+  assert.doesNotMatch(
+    page.get('agent-message').textContent,
+    /检测到旧接入配置|同名配置已存在/
+  );
+  releaseReplacement();
+  await pending;
+  assert.match(page.get('agent-cards').textContent, /已接入/);
 }
 
 async function agentConnectionsUseConsentAndInstanceTargets() {
@@ -1704,9 +2510,6 @@ async function agentConnectionsUseConsentAndInstanceTargets() {
   await page.run('loadAgents()');
   assert.match(page.get('agent-message').textContent, /timed out/);
   assert.match(page.get('agent-message').textContent, /same name/);
-  state.issues = ['kept_modified_skill'];
-  await page.run('loadAgents()');
-  assert.equal(page.get('agent-message').textContent, 'Connected to Hermes; your modified skill was preserved.');
   state.issues = [];
   assert.match(grid.textContent, /WorkBuddyNot found/);
   assert.doesNotMatch(grid.textContent, /MCP|Hook|automatic recall/i);
@@ -1733,6 +2536,42 @@ async function agentConnectionsUseConsentAndInstanceTargets() {
   assert.match(grid.textContent, /DSH Web UIAwaiting scan/);
 }
 
+async function dshConnectOnlyShowsFailureAfterWorkerFinishes(fails) {
+  const target = 'dsh-web-probe';
+  const client = {host:'dsh', variant:'web', status:'available', found:true, target};
+  const state = {availability:'ready', clients:[client], scanned:true, busy:false, issues:[]};
+  const requests = [];
+  const page = setup((verb, body) => {
+    assert.equal(verb, 'agent_connections');
+    requests.push(body.action);
+    if (body.action === 'connect') {
+      assert.equal(body.target, target);
+      state.busy = true;
+      Object.assign(client, {status:'failed', issue:'connect_failed'});
+    }
+    return response(state);
+  });
+  const card = () => page.get('agent-cards').children[0];
+
+  await page.run("switchTab('agents')");
+  await card().children.find(child => child.tag === 'button').onclick();
+  assert.match(card().textContent, /正在接入/);
+  assert.doesNotMatch(card().textContent, /接入异常|接入未完成/);
+  if (!fails) {
+    Object.assign(client, {status:'connected', target:'install', verify_target:'install',
+      connect_target:target});
+    delete client.issue;
+    await page.run('loadAgents()');
+    assert.match(card().textContent, /正在接入/);
+    assert.doesNotMatch(card().textContent, /已接入/);
+  }
+  state.busy = false;
+  await page.run('loadAgents()');
+  assert.doesNotMatch(card().textContent, /正在接入/);
+  assert.match(card().textContent, fails ? /接入未完成/ : /已接入/);
+  assert.equal(requests.filter(action => action === 'connect').length, 1);
+}
+
 async function conflictingDshCardShowsNoActions() {
   const client = {
     host:'dsh', variant:'desktop', status:'failed', found:true, conflict:true,
@@ -1751,6 +2590,14 @@ async function conflictingDshCardShowsNoActions() {
   assert.equal(card.children.some(child => child.tag === 'button'), false);
   assert.equal(card.children.some(child => child.className === 'agent-actions'), false);
   assert.equal(card.children[1].className, 'agent-issue');
+  client.install_ids = ['dsh-one'];
+  client.cleanup_command = "jiuwen-memory disconnect dsh-one --home '/local/service home'";
+  await page.run("loadAgents()");
+  const retryCard = page.get('agent-cards').children[0];
+  assert.equal(retryCard.children[2].className, 'agent-note');
+  assert.equal(retryCard.children[3].className, 'agent-cleanup-command');
+  assert.equal(retryCard.children[3].textContent, client.cleanup_command);
+  assert.equal(retryCard.children.some(child => child.className === 'agent-actions'), false);
 }
 
 async function disconnectedDshWebImportsSharedHistory() {
@@ -1949,6 +2796,7 @@ async function agentHistoryAndConnectShareOneActionBar(status) {
   await page.run("switchTab('agents')");
   const card = page.get('agent-cards').children[0];
   assert.equal(card.children.length, 2, 'the heading and a single action bar occupy the grid');
+  if (status === 'not_connected') assert.match(card.textContent, /未接入此服务/);
   const actions = card.children[1];
   assert.equal(actions.className, 'agent-actions');
   assert.deepEqual(actions.children.map(button => button.textContent),
@@ -2092,14 +2940,26 @@ async function agentReextractsPreviouslyEmptyConversations(host, change = '') {
   const confirmedCount = change === 'count' ? 4 : 3;
   const original = {
     target:{org:'local', space:'project'},
-    readers:[{scope:{user:'first'}, content_role:'viewer'}],
+    readers:[
+      {scope:{agent:'codex-0123456789abcdef'}, content_role:'viewer'},
+      {scope:{agent:'dsh-0123456789abcdef'}, content_role:'viewer'},
+      {scope:{agent:'dsh-fedcba9876543210'}, content_role:'viewer'},
+      {scope:{user:'jiuwenswarm-0123456789abcdef'}, content_role:'viewer'},
+      {scope:{user:'first'}, content_role:'viewer'},
+    ],
     egress:[],
   };
   const revised = {...original};
   if (change === 'target') revised.target = {org:'local', space:'other-project'};
   if (change === 'reader') revised.readers = [...original.readers,
     {scope:{user:'second'}, content_role:'viewer'}];
-  if (change === 'role') revised.readers = [{scope:{user:'first'}, content_role:'contributor'}];
+  if (change === 'instance') revised.readers = [
+    {...original.readers[0], scope:{agent:'codex-fedcba9876543210'}},
+    ...original.readers.slice(1),
+  ];
+  if (change === 'role') revised.readers = [
+    ...original.readers.slice(0, -1), {...original.readers.at(-1), content_role:'contributor'},
+  ];
   if (change === 'egress') revised.egress = [{destination:'https://new-model.example'}];
   const state = {availability:'ready', clients:[client], scanned:true, busy:false, issues:[],
     history_import:true, import_jobs:{}};
@@ -2107,7 +2967,7 @@ async function agentReextractsPreviouslyEmptyConversations(host, change = '') {
     if (verb === 'agent_connections') return response(state);
     actions.push(body);
     if (body.action === 'options') {
-      return response({source_id:'source', roots:['root'], types:['session_turn'], egress:[]});
+      return response({source_id:'source', roots:['root'], types:['session_turn'], ...original});
     }
     if (body.action === 'preview' && !body.reextract) {
       return response({plan_id:'initial', previously_without_output:3,
@@ -2121,11 +2981,14 @@ async function agentReextractsPreviouslyEmptyConversations(host, change = '') {
   await page.run("switchTab('agents')");
   await page.get('agent-cards').children[0].children.flatMap(child => child.children)
     .find(child => child.textContent === '导入历史记忆').onclick();
+  const readerLabel = '当前可读成员：Codex、DSH（2 个实例）、WorkSwarm、first';
+  assert.equal(page.get('agent-import-readers').textContent, readerLabel);
   const history = page.get('agent-import-types').querySelector('input');
   history.checked = true;
   history.onchange();
   const submit = page.get('submit-agent-import');
   await submit.onclick();
+  assert.equal(page.get('agent-import-readers').textContent, readerLabel);
   assert.equal(page.get('agent-import-summary').textContent, '有 3 段对话此前未提取到记忆。');
   assert.equal(submit.textContent, '重新提取');
   assert.match(page.get('agent-import-job').textContent, /重新提取 1 段已有结果的对话/);
@@ -2136,6 +2999,7 @@ async function agentReextractsPreviouslyEmptyConversations(host, change = '') {
     assert.equal(submit.textContent, '确认重新提取');
     assert.equal(page.get('agent-import-summary').textContent, `将重新提取 ${confirmedCount} 段对话。`);
     if (change === 'reader') assert.match(page.get('agent-import-readers').textContent, /second/);
+    if (change === 'instance') assert.equal(page.get('agent-import-readers').textContent, readerLabel);
     if (change === 'target') assert.match(page.get('agent-import-target').textContent, /other-project/);
     await submit.onclick();
   }
@@ -2215,6 +3079,90 @@ async function agentImportClearsStalePreviewsAndConfirmsSavedReextraction() {
   await submit.onclick();
   assert.equal(calls.at(-1).source_id, 'source-3');
   assert.deepEqual(calls.at(-1).types, ['fact', 'session_turn']);
+}
+
+async function agentImportPreviewStorageFailurePreservesSelection() {
+  const client = {host:'codex', status:'connected', found:true, target:'codex',
+    import_target:'codex', history_importable:true};
+  const state = {availability:'ready', clients:[client], scanned:true, busy:false, issues:[],
+    history_import:true, import_jobs:{}};
+  const previews = [];
+  let previewsFailed = 0;
+  const page = setup((verb, body) => {
+    if (verb === 'agent_connections') return response(state);
+    if (body.action === 'options') {
+      return response({source_id:'source', roots:['root'], types:['fact'], egress:[]});
+    }
+    previews.push(body);
+    if (body.action === 'preview' && ++previewsFailed === 1) {
+      return response({error:'AgentImportStorageError'}, false, 403);
+    }
+    return response({plan_id:'plan', added:1, egress:[]});
+  });
+  await page.run("switchTab('agents')");
+  await page.get('agent-cards').children[0].children.flatMap(child => child.children)
+    .find(child => child.textContent === '导入历史记忆').onclick();
+  const submit = page.get('submit-agent-import');
+  await submit.onclick();
+  assert.equal(page.get('agent-import-error').textContent,
+    await page.run("msg('agentImportStorage')()"));
+  assert.equal(page.get('agent-import-dialog').open, true);
+  assert.match(page.get('agent-import-sources').textContent, /root/);
+  assert.ok(!submit.disabled);
+  assert.equal(submit.textContent, await page.run("msg('agentImportPreview')()"));
+
+  await submit.onclick();
+  assert.equal(previews.length, 2);
+  assert.deepEqual(previews[1], previews[0]);
+  assert.equal(submit.textContent, await page.run("msg('agentImportApply')()"));
+  assert.equal(page.get('agent-import-error').textContent, '');
+}
+
+async function agentImportApplyStorageFailureKeepsPlanForRetry() {
+  const client = {host:'codex', status:'connected', found:true, target:'codex',
+    import_target:'codex', history_importable:true};
+  const state = {availability:'ready', clients:[client], scanned:true, busy:false, issues:[],
+    history_import:true, import_jobs:{}};
+  const requests = [];
+  let optionsCalls = 0;
+  let applyCalls = 0;
+  const page = setup((verb, body) => {
+    if (verb === 'agent_connections') return response(state);
+    requests.push(body);
+    if (body.action === 'options') {
+      optionsCalls++;
+      return response({source_id:'source', roots:['root'], types:['fact'], egress:[]});
+    }
+    if (body.action === 'preview') return response({plan_id:'plan', added:1, egress:[]});
+    assert.equal(body.action, 'apply');
+    assert.equal(body.plan_id, 'plan');
+    if (++applyCalls === 1) return response({error:'AgentImportStorageError'}, false, 403);
+    const job = {job_id:'plan', state:'complete', added:1, created_memories:1};
+    state.import_jobs[client.import_target] = job;
+    return response({job});
+  });
+  await page.run("switchTab('agents')");
+  await page.get('agent-cards').children[0].children.flatMap(child => child.children)
+    .find(child => child.textContent === '导入历史记忆').onclick();
+  const submit = page.get('submit-agent-import');
+  await submit.onclick();
+  assert.equal(submit.textContent, await page.run("msg('agentImportApply')()"));
+  await submit.onclick();
+  assert.equal(page.get('agent-import-error').textContent,
+    await page.run("msg('agentImportStorage')()"));
+  assert.equal(page.get('agent-import-dialog').open, true);
+  assert.ok(!submit.disabled);
+  assert.equal(submit.textContent, await page.run("msg('agentImportApply')()"));
+  assert.equal(optionsCalls, 1);
+  assert.equal(page.get('agent-cards').children.length, 1);
+
+  await submit.onclick();
+  assert.equal(applyCalls, 2);
+  assert.equal(requests.filter(request => request.action === 'apply').length, 2);
+  assert.equal(requests.filter(request => request.action === 'options').length, 1);
+  assert.equal(requests.filter(request => request.action === 'preview').length, 1);
+  assert.equal(state.import_jobs[client.import_target].state, 'complete');
+  assert.match(page.get('agent-import-job').textContent, /1/);
 }
 
 async function agentImportRetryConflictReturnsToSelection(conflictAt) {
@@ -2772,26 +3720,42 @@ async function agentImportKeepsShowingDshProgressAfterClosingDialog(partial) {
 
 (async () => {
   await memoryPagesFollowVisibleEdgesDuringImports();
+  await memoryPagerShowsPageNumbers();
+  await memoryPagerStaysAlignedWhenBrowsedRecordsAreRemoved();
+  await memoryPagerStaysOnLastPageWhenEarlierRecordIsInserted();
+  await memoryPagerReturnsToFirstPageAfterUnviewedRecordsAreRemoved();
+  await memoryPagerKeepsLastPageDisabledWhileAdvancingAfterPrefixRemoval();
+  await memoryPagerRealignsPreviousPageAfterEarlierInsertions();
+  await memoryPagerShowsIntermediatePageWhenTwoPageListHasInteriorWindow();
+  await memoryPagerShowsLastPageForPartialTailOfSinglePageList();
   await dedicatedVideoSettingsHideOnlyTheDuplicateReadonlyCard();
   await experienceTabHandlesBootstrapFailure();
   await experiencesUseReadOnlyDetailAndBoundSession();
 
   await newLaunchReloadsExpiredDocument();
-  await workBuddyAuthorizationSurvivesAutomaticConnectionRefresh();
+  await workBuddyConnectsDirectlyAndShowsClientAuthorization();
+  await agentReplacementWaitsForExplicitConfirmation();
+  await swarmConnectionsRequireExplicitRestoreConsent();
   await agentConnectionsUseConsentAndInstanceTargets();
+  await dshConnectOnlyShowsFailureAfterWorkerFinishes(false);
+  await dshConnectOnlyShowsFailureAfterWorkerFinishes(true);
   await conflictingDshCardShowsNoActions();
   await disconnectedDshWebImportsSharedHistory();
   await unavailableHistoryDoesNotShowImportButton();
   await agentVerificationShowsTheResultInTheSelectedRow();
   await agentRequestFailuresCanRetryWithoutLosingFeedback();
-  for (const status of ['available', 'disconnected']) await agentHistoryAndConnectShareOneActionBar(status);
+  for (const status of ['available', 'disconnected', 'not_connected']) {
+    await agentHistoryAndConnectShareOneActionBar(status);
+  }
   await agentImportRequiresPreviewBeforeWriting();
   await agentImportRequiresPreviewBeforeWriting(true);
   for (const host of ['codex', 'dsh', 'hermes']) await agentReextractsPreviouslyEmptyConversations(host);
-  for (const change of ['count', 'target', 'reader', 'role', 'egress']) {
+  for (const change of ['count', 'target', 'reader', 'instance', 'role', 'egress']) {
     await agentReextractsPreviouslyEmptyConversations('hermes', change);
   }
   await agentImportClearsStalePreviewsAndConfirmsSavedReextraction();
+  await agentImportPreviewStorageFailurePreservesSelection();
+  await agentImportApplyStorageFailureKeepsPlanForRetry();
   for (const action of ['preview', 'apply']) await agentImportRetryConflictReturnsToSelection(action);
   await agentImportGroupsExistingMemoryTypesUnderDetails();
   await workBuddySelectsProjectRootsBeforePreview();
@@ -2805,12 +3769,17 @@ async function agentImportKeepsShowingDshProgressAfterClosingDialog(partial) {
   await collectiveClassLabelsUseRawFilterValues();
   await teamTopicShowsLandingAndLabelWithoutExtraFilters();
   await languageSwitchKeepsDraftAndPreference();
+  await settingsOnlyExposeModelConnections();
   await portalLaunchUsesConfiguredLanguage();
   await taskMemoryKeepsSourceAndOpeningConsistent();
+  await taskMemoryCopiesOnlyTheSelectedTaskId();
   await taskMemoryKeepsSearchAvailableAtBudgetLimit();
   await filterBadgeCountsAdditionalPanelConditions();
   await unifiedSearchKeepsScopesSeparate();
-  await topicShortcutsUseExistingFilters();
+  await leftPageSwitchResetsMemoryFilters();
+  await resetButtonClearsMemoryFiltersAndSearch();
+  await overviewJumpResetsMemoryFiltersAndSearch();
+  await topicShortcutsResetFilters();
   await profileSummaryDisplaysAndEditsWithoutLosingConflictingDraft();
   await profileHeroUsesProfileKeywordsAndAlwaysShowsHistory();
   await dreamingChangesShowOnlyActualMemoryChanges();
@@ -2818,19 +3787,26 @@ async function agentImportKeepsShowingDshProgressAfterClosingDialog(partial) {
   await profileSummaryUpdateUsesExistingJobs();
   await overviewCountsAndFailure();
   await freshCopy();
+  await markdownExportWithSource();
   await singleForgetUnlocksRemainingMemory();
   await partialBatchForget();
   await exportAuthorizationFailure();
   await selectionClearsOnRefresh();
   await inFlightDraft();
+  await noticesExpireAndConfigurationRecoveryClearsErrors();
   await stalePreview();
-  await settingsSteppersUseDraftAndValidationFlow();
   await settingsRestoreOverrideFromField();
+  await settingsTestConnectionUsesDraftAndKeepsSaveIndependent();
+  await settingsTestConnectionClearsStaleResultsAndShowsErrors();
+  await sharedPageTestConnectionTargetsSelectedInstance();
+  await settingsTestConnectionOnlySendsRequestedModelDrafts();
   await detailContent();
   await rowActionsUseFreshLifecycleAndContent();
   await expiredReferenceOffersListRefresh();
   await expiredSessionStopsPortalActions();
   await sharedPageManagesBothInstances();
   await modalDuplicateSubmission();
+  assert.match(html, /agentCleanupIncomplete:/);
+  assert.match(html, /cleanup_incomplete:'agentCleanupIncomplete'/);
   console.log('portal frontend fixed-behavior checks passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

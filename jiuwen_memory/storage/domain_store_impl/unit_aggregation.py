@@ -17,23 +17,20 @@ from collections.abc import Sequence
 from typing import Any
 
 from jiuwen_memory.common.type_def import RecallChannel, ScoredUnit
-from jiuwen_memory.common.type_def.scope import ScopedUnitKey, scoped_unit_key
-from jiuwen_memory.storage.types import ScoredHit, ScoredID
+from jiuwen_memory.storage.types import ScoredID
 
 
 def aggregate_to_units(
-    hits: Sequence[ScoredID | ScoredHit],
-    records: Sequence[Any] | None,  # VectorRecord / Document：任意带 .id 与 .metadata 的记录
+    hits: Sequence[ScoredID],
+    records: Sequence[Any],  # VectorRecord / Document：任意带 .id 与 .metadata 的记录
     channel: RecallChannel,
 ) -> list[ScoredUnit]:
     """把命中按 ``metadata['unit_id']`` 归并到 unit 粒度，同 unit 取 MaxP，按分降序。"""
-    # recall 已携带逐行 metadata；只有 search + get 才需要关联点读结果。
-    meta_by_id = {r.id: r.metadata for r in records} if records is not None else None
-    best: dict[ScopedUnitKey | str, ScoredUnit] = {}
+    meta_by_id: dict[str, dict] = {r.id: getattr(r, "metadata", {}) or {} for r in records}
+    best: dict[str, float] = {}
     for hit in hits:
-        metadata = hit.metadata if meta_by_id is None else meta_by_id.get(hit.id)
-        uid = (metadata or {}).get("unit_id") or hit.id
-        key = scoped_unit_key(hit.scope, uid) if hit.scope is not None else uid
-        if key not in best or hit.score > best[key].score:
-            best[key] = ScoredUnit(unit_id=uid, score=hit.score, channel=channel, scope=hit.scope)
-    return sorted(best.values(), key=lambda unit: unit.score, reverse=True)
+        uid = meta_by_id.get(hit.id, {}).get("unit_id") or hit.id
+        if hit.score > best.get(uid, float("-inf")):
+            best[uid] = hit.score
+    ranked = sorted(best.items(), key=lambda kv: kv[1], reverse=True)
+    return [ScoredUnit(unit_id=uid, score=score, channel=channel) for uid, score in ranked]

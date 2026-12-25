@@ -99,6 +99,9 @@ jobs:
           bash deploy.sh up
           bash deploy.sh smoke
 
+      - name: Run the DBS Swarm compatibility smoke suite
+        run: bash deploy/dbs/swarm-compat/smoke.sh "$DBS_AGENT_IMAGE"
+
       - uses: actions/upload-artifact@v4
         with:
           name: dbs-image-${{ matrix.arch }}
