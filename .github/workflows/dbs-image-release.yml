@@ -1,0 +1,168 @@
+name: Release DBS image
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish to Docker Hub after both smoke jobs pass
+        type: boolean
+        default: true
+      release_tag:
+        description: Optional release tag (example dbs-20261221.1)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_REPOSITORY: docker.io/laiyongqiang/agent-memory-mariadb-all
+
+jobs:
+  source:
+    name: Resolve dbs-mem2.0
+    if: github.repository == 'LaiYongqiang/agent-memory' && github.ref == 'refs/heads/dbs-mem2.0'
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - name: Pin the delivery commit
+        id: resolve
+        env:
+          DBS_WORKFLOW_REF: ${{ job.workflow_ref }}
+          revision: ${{ job.workflow_sha }}
+          DBS_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          printf 'Delivery workflow: %s\n' "$DBS_WORKFLOW_REF"
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          if [ -n "$DBS_RELEASE_TAG" ]; then
+            if [[ ! "$DBS_RELEASE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+              echo "::error::release_tag must be a valid Docker tag, for example dbs-20261221.1."
+              exit 1
+            fi
+            if [[ "$DBS_RELEASE_TAG" =~ ^[0-9a-f]{40}(-(amd64|arm64))?$ ]]; then
+              echo "::error::Commit SHA tags and their architecture suffixes are reserved."
+              exit 1
+            fi
+          fi
+          printf 'sha=%s\n' "$revision" >> "$GITHUB_OUTPUT"
+          printf 'DBS source commit: `%s`\n' "$revision" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build and smoke (linux/${{ matrix.arch }})
+    needs: source
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      DBS_SOURCE_COMMIT: ${{ needs.source.outputs.sha }}
+      DBS_AGENT_IMAGE: dbs-agent-memory:${{ needs.source.outputs.sha }}-${{ matrix.arch }}
+      COMPOSE_PROJECT_NAME: dbs-release-${{ github.run_id }}-${{ github.run_attempt }}
+      PLATFORM: linux/${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+
+      - name: Build the image once for smoke and OCI export
+        run: |
+          harness="$GITHUB_WORKSPACE/deploy/dbs"
+          test "$(git rev-parse HEAD)" = "$DBS_SOURCE_COMMIT"
+          test "$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')" = "$PLATFORM"
+          mkdir "$RUNNER_TEMP/artifact"
+          docker buildx create --driver docker-container --use
+          docker buildx build --platform "$PLATFORM" --progress plain --provenance=false \
+            --file "$harness/Dockerfile" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$DBS_SOURCE_COMMIT" \
+            --tag "$DBS_AGENT_IMAGE" --load \
+            --output "type=oci,dest=$RUNNER_TEMP/artifact/image.tar,compression=gzip" .
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$DBS_AGENT_IMAGE")" = "$PLATFORM"
+          oci_config="$(python3 "$harness/oci-config.py" "$RUNNER_TEMP/artifact/image.tar")"
+          loaded_config="$(docker image inspect --format '{{.Id}}' "$DBS_AGENT_IMAGE")"
+          test "$oci_config" = "$loaded_config"
+          printf '%s\n' "$oci_config" > "$RUNNER_TEMP/artifact/config-digest"
+
+      - name: Run the DBS smoke suite with MariaDB and BGE-M3
+        working-directory: deploy/dbs
+        run: |
+          bash deploy.sh init-env
+          bash deploy.sh embedding-up
+          bash deploy.sh up
+          bash deploy.sh smoke
+
+      - name: Run the DBS Swarm compatibility smoke suite
+        run: bash deploy/dbs/swarm-compat/smoke.sh "$DBS_AGENT_IMAGE"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dbs-image-${{ matrix.arch }}
+          path: ${{ runner.temp }}/artifact/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+
+      - name: Remove the smoke stack
+        if: always()
+        working-directory: deploy/dbs
+        run: |
+          if [ -f .env ]; then
+            docker compose --profile embedding down -v
+          fi
+
+  publish:
+    name: Publish the verified multi-platform image
+    needs: [source, build]
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: dbs-dockerhub
+    concurrency:
+      group: dbs-dockerhub-${{ needs.source.outputs.sha }}
+      cancel-in-progress: false
+    env:
+      DBS_SOURCE_COMMIT: ${{ needs.source.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dbs-image-*
+          path: ${{ runner.temp }}/dbs-images
+
+      - name: Install the pinned registry client
+        run: |
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/regclient/regclient/releases/download/v0.12.0/regctl-linux-amd64 \
+            --output "$RUNNER_TEMP/regctl"
+          printf '%s  %s\n' 5d29de7d03b04b50e03d7504bf57430d0d0cb434ffa126989b09960f1b0180e4 "$RUNNER_TEMP/regctl" \
+            | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/regctl"
+          printf '%s\n' "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Sign in to Docker Hub
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -z "$DOCKERHUB_TOKEN" ]; then
+            echo "::error::Set DOCKERHUB_TOKEN in the dbs-dockerhub GitHub environment."
+            exit 1
+          fi
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login --username laiyongqiang --password-stdin
+
+      - name: Push and verify the multi-platform image tags
+        env:
+          DBS_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: bash deploy/dbs/publish.sh "$RUNNER_TEMP/dbs-images"
