@@ -9,6 +9,11 @@ case "${JIUWEN_MEMORY_EE_INTERNAL:-false}:${JIUWEN_MEMORY_ISSUE_TENANT_KEYS:-fal
             --auth-mode required --host 0.0.0.0 --port 8137 /config/agent-memory.yaml
         ;;
     true:false)
+        config_override=/tmp/agent-memory-config.yml
+        if [[ ( -e "$config_override" || -L "$config_override" ) && ! -f "$config_override" ]]; then
+            echo "Trusted Swarm config override must be a regular file" >&2
+            exit 1
+        fi
         cd /app/agent-memory
         exec /bin/bash docker/jiuwenswarm-ee/trusted/start.sh
         ;;
