@@ -26,9 +26,9 @@
 | AgentServer 共享密钥鉴权 | `JIUWEN_MEMORY_EE_INTERNAL=true` | [上游企业版配置](../../docker/jiuwenswarm-ee/config.example.yml)或挂载的 `trusted` 配置 |
 | 旧租户签发 | `JIUWEN_MEMORY_ISSUE_TENANT_KEYS=true` | 下方的旧版挂载要求 |
 
-两个 Swarm 开关互斥。使用上游企业入口时，通过部署 Secret 向 AgentServer 和 Agent Memory 注入相同的 `JIUWEN_MEMORY_API_KEY`，挂载对运行用户可写的 `/app/agent-memory/data`。如果挂载 `/tmp/agent-memory-config.yml`，它必须选择 `trusted` 鉴权。网络和身份头约定沿用[上游企业版部署说明](../../docker/jiuwenswarm-ee/README.md#内网部署)。
+两个 Swarm 开关互斥。使用上游企业入口时，通过部署 Secret 向 AgentServer 和 Agent Memory 注入相同的 `JIUWEN_MEMORY_API_KEY`，挂载对运行用户可写的 `/app/agent-memory/data`。如果挂载 `/tmp/agent-memory-config.yml`，非空覆盖文件必须选择 `trusted` 鉴权。未挂载或挂载空文件时使用上游本地存储、`echo` 和 64 维 `hashing` 的离线配置。目录等非普通文件会中止启动。网络和身份头约定沿用[上游企业版部署说明](../../docker/jiuwenswarm-ee/README.md#内网部署)。
 
-在仓库根目录运行 `bash deploy/dbs/swarm-internal/smoke.sh IMAGE` 可验证新用户首次请求、Bot 和用户隔离、重启复用，以及缺少密钥或同时开启两种模式时拒绝启动。
+在仓库根目录运行 `bash deploy/dbs/swarm-internal/smoke.sh IMAGE` 可验证新用户首次请求、Bot 和用户隔离、容器正常停止与重启复用，以及拒绝缺少密钥、同时开启两种模式和配置误挂载为目录的容器。
 
 ## 旧租户签发兼容
 
