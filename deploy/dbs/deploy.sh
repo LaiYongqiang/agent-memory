@@ -77,6 +77,54 @@ DDL
     'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb -u root "$MARIADB_DATABASE"'
 }
 
+# Use only the candidate image and a disposable database on the same loopback device.
+deployment_baselines() (
+  local image="$1" mariadb_image db attempt
+  mariadb_image="$(docker inspect --format '{{.Image}}' "$(compose ps --status running -q mariadb)")"
+  export MARIADB_PASSWORD
+  MARIADB_PASSWORD="$(openssl rand -hex 24)"
+  db="$(docker run -d --rm --pull never --network none --tmpfs /var/lib/mysql \
+    -e MARIADB_RANDOM_ROOT_PASSWORD=1 -e MARIADB_DATABASE=baseline \
+    -e MARIADB_USER=probe -e MARIADB_PASSWORD "$mariadb_image")"
+  trap 'docker rm -f "$db" >/dev/null' EXIT
+  for attempt in {1..60}; do
+    if docker exec "$db" sh -c \
+      'MYSQL_PWD="$MARIADB_PASSWORD" exec mariadb -h 127.0.0.1 -u probe baseline -e "SELECT 1"' \
+      >/dev/null 2>&1; then
+      break
+    fi
+    if [[ "$attempt" == 60 ]]; then
+      echo "Temporary MariaDB did not become ready" >&2
+      exit 1
+    fi
+    sleep 2
+  done
+  docker run --rm --pull never --network none --entrypoint sh "$image" -ec '
+    cat /app/scripts/mariadb_kv_schema.sql /app/scripts/mariadb_fulltext_schema.sql
+    sed "s/VECTOR(1024)/VECTOR(768)/g" /app/scripts/mariadb_vector_schema.sql
+  ' | docker exec -i "$db" sh -c \
+    'MYSQL_PWD="$MARIADB_PASSWORD" exec mariadb -h 127.0.0.1 -u probe baseline'
+  export AM_BASELINE_DB_PASSWORD="$MARIADB_PASSWORD"
+  docker run --rm --pull never --network "container:$db" -e AM_BASELINE_DB_PASSWORD \
+    -v "$script_dir/../../tests/integration/deploy:/baselines:ro" \
+    --entrypoint python "$image" -B /baselines/release_baselines.py
+)
+
+live_baselines() {
+  local root="$script_dir/../../tests/integration/deploy" check
+  local -a runner=(compose exec -T
+    -e "AM_SMOKE_CONFIG=${AM_SMOKE_CONFIG:?Set the in-container config path}"
+    -e "AM_MARIADB_WRITE=${AM_MARIADB_WRITE:-0}" agent-memory python -B -)
+  "${runner[@]}" read < "$root/mariadb_smoke/check_mariadb.py"
+  if [[ "${AM_MARIADB_WRITE:-0}" == 1 ]]; then
+    for check in kv fulltext vector; do
+      "${runner[@]}" "$check" < "$root/mariadb_smoke/check_mariadb.py"
+    done
+  fi
+  "${runner[@]}" < "$root/claude_gateway_smoke/check_claude.py"
+  "${runner[@]}" < "$root/embedding_gateway_smoke/check_embedding.py"
+}
+
 smoke() (
   containers="$(compose ps --status running -q agent-memory)"
   if [[ -z "$containers" || "$containers" == *$'\n'* ]]; then
@@ -89,6 +137,11 @@ smoke() (
     exit 1
   fi
   echo "PASS: one running Agent-Memory instance at $revision"
+  if [[ "${1:-}" == --live ]]; then
+    live_baselines
+    exit 0
+  fi
+  deployment_baselines "$(docker inspect --format '{{.Image}}' "$containers")"
   run_id="$(compose exec -T agent-memory python -c 'from uuid import uuid4; print(uuid4().hex)' </dev/null)"
   trap 'compose exec -T agent-memory python /checks/smoke.py cleanup "$run_id" </dev/null >&2' EXIT
   record="$(compose exec -T agent-memory python /checks/smoke.py seed "$run_id" </dev/null)"
@@ -152,10 +205,16 @@ case "${1:-}" in
   embedding-down) embedding_compose rm --stop --force embedding ;;
   embedding-status) embedding_compose ps embedding ;;
   status) compose --profile embedding ps ;;
-  smoke) smoke ;;
+  smoke)
+    if [[ $# == 1 ]]; then smoke
+    elif [[ $# == 2 && "$2" == --live ]]; then smoke --live
+    else echo "Usage: bash $0 smoke [--live]" >&2; exit 2
+    fi
+    ;;
   down) compose rm --stop --force agent-memory mariadb ;;
   *)
     echo "Usage: bash $0 {init-env|config|image-build|up|status|smoke|down|schema-init}" >&2
+    echo "       bash $0 smoke [--live]" >&2
     echo "       bash $0 image-pull [IMAGE_REF]" >&2
     echo "       bash $0 {embedding-prepare|embedding-up|embedding-status|embedding-down}" >&2
     exit 2
