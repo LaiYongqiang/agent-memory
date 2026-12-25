@@ -119,7 +119,10 @@ def configure(directory, port):
             "default": {
                 "target": "http_json",
                 "params": {
-                    "fields": {"text": "prompt", "model": "model"},
+                    "request_template": {
+                        "prompt": {"$var": "text"},
+                        "model": {"$var": "model"},
+                    },
                     "response": {"path": ["result", "values"]},
                 },
             }
