@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-# Keep the original HTTP command unless the deployment explicitly requests EE issuance.
+# Select one Swarm authentication mode or the standard DBS HTTP service.
 set -euo pipefail
 
-case "${JIUWEN_MEMORY_ISSUE_TENANT_KEYS:-false}" in
-    false)
+case "${JIUWEN_MEMORY_EE_INTERNAL:-false}:${JIUWEN_MEMORY_ISSUE_TENANT_KEYS:-false}" in
+    false:false)
         exec /usr/local/bin/python3 -m jiuwen_memory_entry.http_server \
             --auth-mode required --host 0.0.0.0 --port 8137 /config/agent-memory.yaml
         ;;
-    true)
+    true:false)
+        cd /app/agent-memory
+        exec /bin/bash docker/jiuwenswarm-ee/trusted/start.sh
+        ;;
+    false:true)
         # Never silently replace the mounted service configuration with a demo profile.
         if [[ ! -s /tmp/agent-memory-config.yml || ! -r /tmp/agent-memory-config.yml ]]; then
             echo "Tenant issuance requires a readable /tmp/agent-memory-config.yml" >&2
@@ -22,7 +26,7 @@ case "${JIUWEN_MEMORY_ISSUE_TENANT_KEYS:-false}" in
         exec /bin/bash docker/jiuwenswarm-ee/start-ee.sh
         ;;
     *)
-        echo "JIUWEN_MEMORY_ISSUE_TENANT_KEYS must be true or false" >&2
+        echo "Use true or false for the Swarm mode flags and enable at most one" >&2
         exit 2
         ;;
 esac

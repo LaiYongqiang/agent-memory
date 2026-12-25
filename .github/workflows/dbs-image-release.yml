@@ -99,6 +99,9 @@ jobs:
           bash deploy.sh up
           bash deploy.sh smoke
 
+      - name: Run the DBS trusted Swarm smoke suite
+        run: bash deploy/dbs/swarm-internal/smoke.sh "$DBS_AGENT_IMAGE"
+
       - name: Run the DBS Swarm compatibility smoke suite
         run: bash deploy/dbs/swarm-compat/smoke.sh "$DBS_AGENT_IMAGE"
 
