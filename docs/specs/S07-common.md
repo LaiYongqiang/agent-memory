@@ -4,8 +4,9 @@
 
 | 项 | 值           |
 |---|-------------|
+| 关联特性文档（文本模型） | [Anthropic Messages](../features/common/F14-anthropic-messages.md)、[网关请求头](../features/common/F15-llm-gateway-headers.md) |
 | 关联模块 | jiuwen_memory/common/ |
-| 最近一次修订日期 | 2026-12-21 |
+| 最近一次修订日期 | 2026-12-24 |
 | 关联特性补充 | docs/features/api/F04-memory-metadata-separation.md，docs/features/api/F09-sdk-runtime-logging.md |
 | 规划中的变更 | 见 [F07-collective-memory-design.md](../features/control/F07-collective-memory-design.md)「metadata 键」与「空间事实的传入通道」 |
 | 关联特性文档 | [可配置的 HTTPS JSON 向量化](../features/common/F13-http-json-embedding.md)、docs/features/F01-system-spec-design.md，docs/features/api/F01-memory-api-impl-design.md，docs/features/api/F09-sdk-runtime-logging.md，docs/features/construction/F04-cc-memory-compat.md，docs/features/construction/F16-dialogue-message-roles.md，docs/features/common/F01-memory-layer.md，docs/features/common/F02-dashscope-llm-provider.md，docs/features/common/F03-scope-space-isolation.md，docs/features/common/F04-security-interfaces-and-encryption.md，docs/features/control/F02-control-isolation-and-audit.md，docs/features/retrieval/F03-metadata-filtering.md，docs/features/common/F05-model-service-ssl.md，docs/features/common/F06-distributed-lock.md，docs/features/config/F01-config-source.md，docs/features/ingest/F02-assets-ingestor-boundary.md，docs/features/construction/F12-importance-and-source-attribution.md，docs/features/common/F10-llm-reranker.md，docs/features/common/F11-new-trace.md，docs/features/common/F12-absolute-date-recall.md |
@@ -15,7 +16,7 @@
 视频 ASR 的 `token_plan` 实现复用 `transcribe(audio_path, language, chunk_seconds)` 契约，
 将本地音轨按最多 290 秒分段，使用 DashScope JSON Base64 请求，单段 WAV 上限 10 MiB。
 句子 begin_time/end_time 毫秒转换后加分段偏移，再输出统一视频相对时间；缺失结果结构、
-有文字无有效时间戳必须报错，显式空语音结果可返回空列表。每次请求前后检查摄入取消；
+有文字无有效时间戳必须报错，显式空语音结果可返回空列表。仅当 HTTP 400 同时包含错误码 `CLIENT_ERROR` 和消息 `ASR_RESPONSE_HAVE_NO_WORDS` 时将当前分段视为无语音。每次请求前后检查摄入取消；
 POST 不做隐式重试，超时和 TLS 沿用 ASR 配置。提供方选择及 URL 契约见 S08。
 
 摄入控制器绑定任务局部的取消信号，common 只提供检查与可唤醒等待，不依赖 control。
@@ -196,7 +197,7 @@ class Plugin(ABC):
 | `dimension` | `() -> int` | 返回输出向量维度（须与目标向量索引一致） |
 | `embed_query` | `(text: str) -> list[float]` | 单条便捷方法 |
 
-可选实现 `http_json` 对每条文本发起一次 HTTPS POST，按输入顺序返回向量。字段映射与业务状态在实例参数中配置（见 [S08](S08-config.md)）。按照 [S09](S09-plugin-development.md) 声明查询和文档的外发地址。HTTP 状态须为 200，每条结果须为一个与配置维度匹配的有限数值向量。失败时中止该批，禁止静默补齐或截断。默认校验证书和主机名，受控测试可通过实例参数 `skip_tls_verify` 显式跳过两项校验并触发运行时警告。HTTPS 要求保持不变。
+内置实现 `http_json` 对每条文本发起一次 HTTPS POST，按输入顺序返回向量。每条文本的建连及重试、发送和完整响应读取共用一个 `embedder_timeout` 时限。每个实例最多接纳 8 条未完成请求（含排队和执行），满额时返回 `BackendError`。调用方超时后，仍在建连的任务在退出时才释放名额。构建与检索共用实例声明的结构化请求模板、响应路径和业务成功条件（见 [S08](S08-config.md)）。按照 [S09](S09-plugin-development.md) 声明查询和文档的外发地址。HTTP 状态须为 200，每条结果须为一个与配置维度匹配的有限数值向量。失败时中止该批，禁止静默补齐或截断。默认校验证书和主机名，受控测试可通过实例参数 `skip_tls_verify` 显式跳过两项校验并触发运行时警告。HTTPS 要求保持不变。
 
 ### Chunker（`chunker/base.py`）
 
@@ -306,16 +307,18 @@ HTTP 返回 502。该限制不改变连接、限流、上游 5xx 的原重试分
 统一「超时不重试」——超时是确定性失败，重试只会把单次超时放大为 N×timeout；消费侧不得
 依赖具体 SDK 异常类名识别超时（换用其它合法 LLM 插件后同类超时必须同样被识别）。
 
-#### Core 文本模型
+#### Anthropic 文本模型
 
-现有 OpenAI 兼容后端和 DashScope 保留各自的入口。`agent_core` 通过 Core 客户端处理非流式文本消息。Anthropic Messages 仅接受系统、用户和助手文本，至少包含一条非系统消息。只有原始停止原因为 `end_turn` 或 `stop_sequence` 的非空文本才可交付。截断、拒答和缺失结束原因映射为响应错误。装配和扩展边界见 [F14](../features/common/F14-agent-core-llm.md)。
+现有 OpenAI 兼容后端和 DashScope 保留各自的入口。`anthropic` 通过可选的官方 SDK 处理非流式文本消息。Anthropic Messages 仅接受系统、用户和助手文本，至少包含一条非系统消息。只有原始停止原因为 `end_turn` 或 `stop_sequence` 的非空文本才可交付。截断、拒答和缺失结束原因映射为响应错误。装配和扩展边界见 [F14](../features/common/F14-anthropic-messages.md)。
 
-认证凭据只来自当次请求绑定的 `llm_api_key`，由 SDK 生成认证头。
-SDK 的 `ANTHROPIC_CUSTOM_HEADERS` 含有 `Authorization` 或 `X-Api-Key` 时拒绝调用。
-探活与业务请求走同一客户端创建路径。
+认证凭据只来自当次请求绑定的 `llm_api_key`。默认沿用 SDK 认证头。实例选择 `x_api_key`
+时，探活、业务调用及重试均只发送单个 `X-Api-Key`，遇到缺失、冲突或不匹配的认证头时拒绝发送。
+SDK 的 `ANTHROPIC_CUSTOM_HEADERS` 禁止认证、协议版本和传输控制字段，拒绝重复及非法头。
+加载 SDK 前和每次调用前都要检查进程级附加头。存在附加头时必须显式配置 HTTPS 网关，
+且不得通过晚绑定切换主机、端口或路径。探活与业务请求走同一客户端创建路径。
 
 实例可通过 `params.llm_headers_env` 配置[附加头](../features/common/F15-llm-gateway-headers.md)。
-Core 负责过滤和合并。实例附加头禁止包含认证字段。调用参数不能覆盖业务头，换址须重新装配。
+实例和进程级附加头遵循相同的保留字段规则，两者不得重名。调用参数不能覆盖实例头，换址须重新装配。
 
 模型请求和健康检查默认校验证书与主机名。实例为受控测试显式跳过校验时，
 必须指定 HTTPS 网关，发出告警，禁止与自定义 CA 同用。地址改变时须重新装配。
@@ -382,6 +385,7 @@ opt-in 的 `audit_integrity` 能力（见上文安全域契约表），经 `Prot
 | 方法 | 签名 | 语义 |
 |------|------|------|
 | `build_key` | `(scope: Scope, name: str) -> str` | 拼锁键 `am:lock:v1:v2/:{五段 scope}:{name}`（`v2/` 为 scope 命名空间版本分量，含 `/` 以与旧编码键空间结构上不相交）；`name` 为空报 `ValidationError` |
+| `default_lease_ms` | 只读属性 `int` | 获取锁未传 `lease_ms` 时所用的默认租期（毫秒），不表示当前锁的剩余时间 |
 | `acquire` | `(scope, name, *, lease_ms=None, wait_timeout_ms=None) -> LockHandle` | 有界等待获取；超时抛 `LockTimeoutError`，`wait_timeout_ms=0` 表示只试一次 |
 | `release` | `(handle: LockHandle) -> None` | 按 token 做 CAS 释放；重入时只递减计数 |
 | `renew` | `(handle, *, lease_ms=None) -> bool` | 按 token 做 CAS 续期；`False` 表示已失去持有权 |
@@ -392,6 +396,10 @@ opt-in 的 `audit_integrity` 能力（见上文安全域契约表），经 `Prot
 | `close_connection` | `() -> None` | 在所属循环上释放保留的连接池。空闲池的显式关闭错误透传；若仍有借用者，由最后一个借用者退出时自动关闭 |
 
 `is_distributed` 声明锁是否由共享后端提供。Redis 为 True，进程内实现为 False。
+
+Redis 锁的 `params.redis_lua=off` 使释放和续租均使用 WATCH 事务，保留 owner token 校验，全程不发 EVAL、EVALSHA 或 SCRIPT 命令。默认 `on` 优先使用 Lua；只有脚本执行命令被明确禁用，才为该客户端切换到事务路径。无 Lua 模式支持 Redis 7.0 及以上的单节点客户端部署。
+
+锁客户端须确认同一连接已进入事务后再发送释放或续期命令。按原始字节比较 token。所有者已变更或锁已到期时，释放为空操作，续租返回 False。WATCH 冲突后须重新核对所有者，单纯的 TTL 变更仍可能属于同一持有者。重试耗尽、权限不足和网络故障抛出后端错误；请求发出后丢失响应时，不能推断释放或续期的结果。详见[Redis 无 Lua 兼容](../features/storage/F13-redis-no-lua-compat.md)。
 
 `LockProducer.TOP_NAME` 为 `lock`，**不设默认实现**——消费方必须显式配置，避免漏配时
 静默退化成不跨实例的单机锁。内核基线 `config/defaults.py` 显式声明 `lock.default: memory`

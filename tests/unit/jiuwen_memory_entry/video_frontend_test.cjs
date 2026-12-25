@@ -27,8 +27,7 @@ async function cancelWhilePreparing(stage) {
     close() { this.open = false; }
   }
   const byId = {};
-  for (const id of ['open-add', 'settings-list', 'tab-settings', 'tab-videos', 'browse-results', 'topic-video']) byId[id] = new Element('div');
-  byId['open-add'].parentElement = new Element('div');
+  for (const id of ['refresh', 'reload-settings', 'settings-list', 'tab-settings', 'tab-videos', 'browse-results', 'topic-video']) byId[id] = new Element('div');
   const main = new Element('main'), nav = new Element('nav'), body = new Element('body');
   const caps = {available: true, upload_enabled: true, parse_enabled: false, max_bytes: 1000};
   let failModelSave=false;
@@ -50,7 +49,7 @@ async function cancelWhilePreparing(stage) {
       },
       querySelectorAll: () => [],
     },
-    window:{addEventListener(name,fn){windowListeners[name]=fn;}}, memoryViewContext:()=>({view:stage==='cards-poll'?'video':'memories',mode:'text',filters:{lifecycle:'active'}}), URLSearchParams,
+    window:{addEventListener(name,fn){windowListeners[name]=fn;}}, memoryViewContext:()=>({view:['cards-poll','category-reset'].includes(stage)?'video':'memories',mode:'text',filters:{lifecycle:'active'}}), URLSearchParams,
     $: id => byId[id], language: 'zh', browserReady: Promise.resolve(), sessionExpired: false,
     portalSession:'test-tab-session',
     expireSession(){context.sessionExpired=true;},
@@ -111,7 +110,7 @@ async function cancelWhilePreparing(stage) {
     return;
   }
   assert.equal(elements.find(x => x.id === 'all-video-resources').children[0].id, 'videos', 'video view must mount inside the unified memory warehouse');
-  if (stage !== 'cards-poll') {
+  if (!['cards-poll','category-reset'].includes(stage)) {
     assert.equal(elements.find(x => x.id === 'all-video-resources').hidden, true, 'all-memories view must not display video cards');
     assert.equal(calls.some(([url]) => url.includes('/resources?')), false, 'all-memories view must not fetch video resources');
   }
@@ -144,47 +143,74 @@ async function cancelWhilePreparing(stage) {
     windowListeners['portal-memory-view']?.({detail:{view:'memories',mode:'text',filters:{lifecycle:'active'}}});await flush();
     assert.equal(elements.find(x=>x.id==='all-video-resources').hidden,true,'switching back to all memories must hide video cards');return;
   }
+  if(stage==='category-reset'){
+    cards=[];
+    const tabs=elements.find(x=>x['aria-label']==='视频分类');
+    const [all,knowledge]=tabs.children;
+    knowledge.onclick();await flush();
+    let last=calls.filter(([url])=>url.includes('/resources?')).at(-1)[0];
+    assert.match(last,/category=knowledge/);assert.equal(knowledge['aria-pressed'],'true');assert.equal(all['aria-pressed'],'false');
+    elements.find(x=>x.textContent==='下一页').onclick();await flush();
+    last=calls.filter(([url])=>url.includes('/resources?')).at(-1)[0];
+    assert.match(last,/offset=6/);assert.match(last,/category=knowledge/);
+    windowListeners['portal-memory-reset']?.();
+    windowListeners['portal-memory-view']?.({detail:{view:'video',mode:'text',filters:{}}});
+    await flush();
+    last=calls.filter(([url])=>url.includes('/resources?')).at(-1)[0];
+    assert.match(last,/offset=0/);assert.doesNotMatch(last,/category=/);
+    assert.equal(all['aria-pressed'],'true');assert.equal(knowledge['aria-pressed'],'false');
+    return;
+  }
   if(stage.startsWith('models')){
     byId['tab-settings'].events.click();await flush();
     const toggle=elements.find(x=>x['aria-label']==='启用视频理解');
-    const dialog=elements.find(x=>x.className==='media-model-dialog');
+    const save = elements.find(x => x['aria-label'] === '保存视频理解');
+    const model = elements.find(x => x.id === 'media-vision-model');
+    const key = elements.find(x => x.id === 'media-vision-api_key');
+    const cards = elements.filter(x => x.className === 'settings-group');
+    assert.equal(cards.length, 3);
+    assert.ok(cards.every(x => x.children[1].className === 'settings-fields'));
     const before=calls.filter(([,method])=>method==='POST').length;
+    assert.equal(save.disabled,true);
     if(stage==='models-cold'){
       assert.equal(toggle.hidden,false);assert.equal(toggle.disabled,true);
       await toggle.onclick();assert.equal(calls.filter(([,method])=>method==='POST').length,before);
-      await elements.find(x=>x['aria-label']==='配置视频理解').onclick();
-      const save=elements.find(x=>x.textContent==='保存');
+      model.value='vision-cold';model.oninput();
       settings.video_requires_restart=true;await save.onclick();
-      assert.equal(dialog.open,false);assert.equal(toggle.disabled,true);
+      assert.equal(toggle.disabled,true);
       assert.ok(elements.some(x=>String(x.textContent||'').includes('重启记忆服务生效')));return;
     }
     if(stage==='models-empty'){
-      await toggle.onclick();assert.equal(dialog.open,true);
-      assert.equal(calls.filter(([,method])=>method==='POST').length,before,'unconfigured toggle opens config without enabling');
+      await toggle.onclick();
+      assert.equal(calls.filter(([,method])=>method==='POST').length,before,'unconfigured toggle must not enable');
       elements.find(x=>x.id==='media-vision-base_url').value='https://vision.test/v1';
     }else{
       await toggle.onclick();assert.equal(toggle['aria-checked'],'false');
       assert.equal(settings.models.vision.model,'vision','turning off must keep the model');
       await toggle.onclick();assert.equal(toggle['aria-checked'],'true');
-      await elements.find(x=>x['aria-label']==='配置视频理解').onclick();
     }
-    const model=elements.find(x=>x.id==='media-vision-model');model.value='new-vision';
-    const key=elements.find(x=>x.id==='media-vision-api_key');key.value='private-model-key';
-    const save=elements.find(x=>x.textContent==='保存');failModelSave=true;await save.onclick();
-    assert.equal(dialog.open,true);assert.equal(key.value,'private-model-key','failed saves retain the form');
-    failModelSave=false;await save.onclick();assert.equal(dialog.open,false);
+    const audio = elements.find(x=>x.id==='media-asr-model');
+    audio.value='pending-asr';audio.oninput();
+    model.value='new-vision';model.oninput();
+    elements.find(x=>x.id==='media-vision-no_auth').checked=false;
+    key.value='private-model-key';key.oninput();
+    failModelSave=true;await save.onclick();
+    assert.equal(key.value,'private-model-key','failed saves retain the form');
+    failModelSave=false;await save.onclick();
     assert.equal(key.value,'');assert.equal(settings.models.vision.model,'new-vision');
     assert.equal(settings.models.vision.enabled,true);assert.equal(settings.models.asr.model,'asr');
+    assert.equal(audio.value,'pending-asr','saving a different card preserves the draft');
+    const discard = elements.filter(x=>x.textContent==='放弃更改');
+    await discard[1].onclick();
     assert.equal(toggle['aria-checked'],'true');
-    await elements.find(x=>x['aria-label']==='配置视频理解').onclick();
-    model.value='my-conflicting-draft';failModelSave='conflict';await save.onclick();
-    assert.equal(dialog.open,true);assert.equal(save.disabled,true,'conflicts require reopening with a fresh baseline');
+    model.value='my-conflicting-draft';model.oninput();failModelSave='conflict';await save.onclick();
+    assert.equal(save.disabled,true,'conflicts require a fresh baseline');
     const writes=calls.filter(([,method])=>method==='POST').length;await save.onclick();
     assert.equal(calls.filter(([,method])=>method==='POST').length,writes,'stale form must not silently overwrite external fields');
-    elements.find(x=>x['aria-label']==='关闭模型配置').onclick();failModelSave=false;
-    await elements.find(x=>x['aria-label']==='配置视频理解').onclick();assert.equal(save.disabled,false);
+    failModelSave=false;await discard[0].onclick();
     assert.equal(model.value,'new-vision');return;
   }
+
   const file = elements.find(x => x.type === 'file');
   file.files = [{name: 'cat.mp4', size: 4}]; file.onchange();
   const submit = elements.find(x => x.textContent === '上传视频');
@@ -211,6 +237,7 @@ async function cancelWhilePreparing(stage) {
   await cancelWhilePreparing('settings-401');
   await cancelWhilePreparing('upload-session');
   await cancelWhilePreparing('cards-poll');
+  await cancelWhilePreparing('category-reset');
   await cancelWhilePreparing('models-cold');
   await cancelWhilePreparing('models-configured');
   await cancelWhilePreparing('models-empty');

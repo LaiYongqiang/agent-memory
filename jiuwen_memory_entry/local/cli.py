@@ -27,6 +27,9 @@ from jiuwen_memory.api import ConflictError, ValidationError
 from jiuwen_memory_entry.local.client import SYNC_REQUEST_TIMEOUT, ServiceClient
 from jiuwen_memory_entry.local.discovery import (
     ServiceUnavailable,
+    _confirm_stopping,
+    _interpreter,
+    _swarm_managed,
     clear_discovery,
     ensure_service,
     live_discovery,
@@ -41,7 +44,13 @@ from jiuwen_memory_entry.local.home import (
     resolve_home,
 )
 from jiuwen_memory_entry.local.hosts.registry import HOOK_HOSTS, HOST_NAMES, HOSTS, SYNC_HOSTS
-from jiuwen_memory_entry.local.install import CAPTURES, connect, disconnect
+from jiuwen_memory_entry.local.install import (
+    CAPTURES,
+    cleanup_dsh_records,
+    connect,
+    disconnect,
+    dsh_record_cleanup_plan,
+)
 
 _BUILDERS: dict[str, Callable[[argparse.ArgumentParser], None]] = {}
 _STATUS_STOP_TIMEOUT = 30.0
@@ -144,6 +153,7 @@ def _run_init(args) -> int:
         "model keys are references; export the named variables in the service environment "
         "before starting it"
     )
+    _out('run "jiuwen-memory service start" or start JiuwenSwarm before connecting agents')
     if not sys.stdin.isatty():
         _out('run "jiuwen-memory scan" to find and connect local agents')
         return 0
@@ -168,19 +178,25 @@ def _run_service(args) -> int:
     action = args.action
     if action != "install" and not home.service_config.exists():
         return _not_initialized(home)
-    if action in ("start", "ensure", "restart"):
+    if action in ("start", "restart"):
         if action == "restart":
             stop_status = _stop(home, force=False)
             if stop_status != 0:
                 return stop_status
-        discovery = ensure_service(home)
+        discovery = ensure_service(home, allow_start=True)
         _out(f"running: pid={discovery.pid} port={discovery.port} home={home.root}")
         return 0
     if action == "stop":
         return _stop(home, force=args.force)
-    if action == "status":
+    # Older DSH integrations call "ensure" in the background. Never start on their behalf.
+    if action in ("status", "ensure"):
         discovery = live_discovery(home)
         if discovery is None:
+            if action == "status":
+                instance = read_discovery(home)
+                if instance is not None and _confirm_stopping(home, instance):
+                    _out(f"stopping: pid={instance.pid} home={home.root}")
+                    return 1
             _out(f"not running (home={home.root})")
             return 1
         _out(
@@ -194,29 +210,37 @@ def _run_service(args) -> int:
 
 
 def _stop(home: MemoryHome, *, force: bool) -> int:
+    from jiuwen_memory_entry.local._swarm import _held
+
     discovery = read_discovery(home)
+    if not home.run_dir.is_dir() or not _held(home, "local-server.lock"):
+        if discovery is not None:
+            clear_discovery(home, nonce=discovery.instance_nonce)
+            _out("not running (stale discovery removed)")
+        else:
+            _out("not running")
+        return 0
     if discovery is None:
-        _out("not running")
-        return 0
-    # A crashed service can leave a stale discovery file; the PID may belong to an
-    # unrelated process by now. Probe and compare the nonce before signalling it.
-    live = live_discovery(home)
-    if live is None or live.pid != discovery.pid or live.instance_nonce != discovery.instance_nonce:
-        clear_discovery(home, nonce=discovery.instance_nonce)
-        _out("not running (stale discovery removed)")
-        return 0
-    if os.name == "nt":
-        taskkill = _executable("taskkill")
-        subprocess.run(
-            [taskkill, "/PID", str(discovery.pid), *(["/F"] if force else [])],
-            check=False,
-            capture_output=True,
-        )
-    else:
-        os.kill(discovery.pid, signal.SIGKILL if force else signal.SIGTERM)
+        raise ConflictError(message="service lock held without discovery; no signal sent")
+    managed = _swarm_managed(home)
+    if managed:
+        if _held(home, "swarm-worker.lock"):
+            raise ConflictError(message="stop the managed memory service from the Swarm Worker")
+        if not force:
+            raise ConflictError(message="service is stopping; use --force only if it is stuck")
+
+    # A stopping listener still proves identity. Only the runtime lock tells us
+    # when the old service has finished closing storage and a restart is safe.
+    live = None if managed else live_discovery(home)
+    if live is None and not _confirm_stopping(home, discovery):
+        raise ConflictError(message="cannot verify the stopping service; no signal sent")
+    if (live is not None and live != discovery) or read_discovery(home) != discovery:
+        raise ConflictError(message="service changed during stop; no signal sent")
+    if live is not None or force:
+        _signal_service(discovery.pid, force=force)
     deadline = time.monotonic() + _STATUS_STOP_TIMEOUT
     while time.monotonic() < deadline:
-        if live_discovery(home) is None:
+        if not _held(home, "local-server.lock"):
             _out("stopped")
             return 0
         time.sleep(0.2)
@@ -224,17 +248,24 @@ def _stop(home: MemoryHome, *, force: bool) -> int:
     return 1
 
 
+def _signal_service(pid: int, *, force: bool) -> None:
+    if os.name == "nt":
+        taskkill = _executable("taskkill")
+        subprocess.run(
+            [taskkill, "/PID", str(pid), *(["/F"] if force else [])],
+            check=False,
+            capture_output=True,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    else:
+        os.kill(pid, signal.SIGKILL if force else signal.SIGTERM)
+
+
 def _install(home: MemoryHome) -> int:
     """Register the service for login auto-start (best effort, no privilege escalation)."""
     if not home.service_config.exists():
         return _not_initialized(home)
-    interpreter = Path(sys.executable)
-    try:
-        recorded = home.interpreter_file.read_text(encoding="utf-8").strip()
-        if recorded:
-            interpreter = Path(recorded)
-    except OSError:
-        pass
+    interpreter = Path(_interpreter(home))
     arguments = [
         str(interpreter), "-m", "jiuwen_memory_entry.local.service", str(home.root.absolute())
     ]
@@ -348,6 +379,7 @@ def _run_connect(args) -> int:
             _err("no connectable DSH profiles found")
             return 1
         failed = False
+        suspended = 0
         for profile in profiles:
             one = copy(args)
             one.profile = profile
@@ -368,12 +400,15 @@ def _run_connect(args) -> int:
             reason, install_id, message = _blocking_reason(
                 _installs(home), result, load_scan_grant(home)
             )
-            if reason in {"ignored", "manual", "disconnected", "conflict"}:
+            if reason == "suspended":
+                suspended += 1
+                message = f"{message}; reconnect with jiuwen-memory connect dsh --profile {profile}"
+            if reason in {"ignored", "manual", "disconnected", "conflict", "suspended"}:
                 _out(_dsh_connect_skipped_text(profile, reason, install_id, message))
                 failed = failed or reason == "conflict"
                 continue
             failed = _connect_one(one, home, update_scan=False) != 0 or failed
-        return 1 if failed else 0
+        return 1 if failed or suspended == len(profiles) else 0
     return _connect_one(args, home)
 
 
@@ -386,7 +421,11 @@ def _dsh_connect_skipped_text(
 
 
 def _connect_one(args, home: MemoryHome, *, update_scan: bool = True) -> int:
-    from jiuwen_memory_entry.local.install import InstanceRef, select_installation
+    from jiuwen_memory_entry.local.install import (
+        InstanceRef,
+        replacement_check,
+        select_installation,
+    )
 
     if args.hooks is True:
         from jiuwen_memory_entry.local.hosts import CAPABILITIES
@@ -398,18 +437,32 @@ def _connect_one(args, home: MemoryHome, *, update_scan: bool = True) -> int:
                 "MCP works without --hooks"
             )
             return 3
+    detected = HOSTS[args.host].instance(
+        profile=args.profile,
+        edition=args.edition,
+        scope=args.scope,
+        project_root=args.project_root,
+    )
     capture = args.capture
     if capture is None:
-        detected = HOSTS[args.host].instance(
-            profile=args.profile,
-            edition=args.edition,
-            scope=args.scope,
-            project_root=args.project_root,
-        )
         existing = select_installation(home, args.host, instance=InstanceRef(args.host, **detected))
         if existing is not None:
             capture = existing.capture
     args.capture = capture
+    try:
+        checked = replacement_check(
+            home, args.host, InstanceRef(args.host, **detected)
+        )
+    except (OSError, ValueError) as exc:
+        _err(str(exc))
+        return 1
+    replacements = checked.items if checked is not None and checked.known_residual else ()
+    checked_token = checked.token if checked is not None else ""
+    if checked is not None and not checked.known_residual:
+        if not _confirm_replacement(args, checked):
+            _out("skipped: replacement was not confirmed")
+            return 1
+        replacements = checked.items
     result = connect(
         home,
         args.host,
@@ -423,10 +476,24 @@ def _connect_one(args, home: MemoryHome, *, update_scan: bool = True) -> int:
         project_root=args.project_root,
         confirm=_connect_confirm(args),
         restore_scan=update_scan,
+        replacements=replacements,
+        replacement_token=checked_token,
     )
     where = f" profile={args.profile}" if args.host == "dsh" else ""
     _out(f"{result.state}: install={result.install_id}{where} {result.message}".strip())
     return 0 if result.state == "complete" else 1
+
+
+def _confirm_replacement(args, checked) -> bool:
+    if args.yes or not sys.stdin.isatty():
+        return False
+    lines = ["Existing memory access configuration will be replaced:"]
+    lines.extend(
+        f"  [{item.layer}] {item.action} {item.name}: {item.path}"
+        for item in checked.items
+    )
+    lines.append("Continue and connect to the current memory service?")
+    return _ask("\n".join(lines), "replace and continue?", default=False)
 
 
 def _connect_confirm(args):
@@ -457,13 +524,67 @@ def _disconnect_parser(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--home")
 
 
+def disconnect_command(home: MemoryHome, install_id: str) -> str:
+    """A retry command for the original service, quoted for POSIX or PowerShell."""
+    return (
+        f"jiuwen-memory disconnect {_quote_shell_arg(install_id)} "
+        f"--home {_quote_shell_arg(str(home.root.absolute()))}"
+    )
+
+
 def _run_disconnect(args) -> int:
     home = _home(args)
     kept = disconnect(home, args.install_id)
     _out(f"disconnected: {args.install_id}")
+    incomplete = False
     for entry in kept:
-        _out(f"kept (modified by user): {entry.path} {entry.section}")
+        if entry.cleanup_status == "incomplete":
+            incomplete = True
+            _out(f"cleanup incomplete: {entry.path} {entry.section}")
+        else:
+            _out(f"kept (modified by user): {entry.path} {entry.section}")
+    if incomplete:
+        _out(_scan_command_hint(disconnect_command(home, args.install_id)))
+        return 1
     return 0
+
+
+def _cleanup_parser(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("install_id")
+    parser.add_argument("--home")
+
+
+def _run_cleanup(args) -> int:
+    home = _home(args)
+    plan = dsh_record_cleanup_plan(home, args.install_id)
+    if plan is None:
+        _out("no old DSH installation records to clean")
+        return 0
+    _out(f"old DSH installation records for {args.install_id}:")
+    for record_id in plan.record_ids:
+        _out(f"  {record_id}")
+    if not sys.stdin.isatty():
+        _out("cancelled: interactive confirmation is required")
+        return 1
+    _out("the current connection and host configuration stay unchanged")
+    if input("remove these records? [y/N] ").strip().lower() not in {"y", "yes"}:
+        _out("cancelled: no records were removed")
+        return 1
+    failed = cleanup_dsh_records(home, args.install_id, plan.record_ids, plan.token)
+    for record_id in failed:
+        _out(f"cleanup incomplete: {record_id}")
+    if failed:
+        _out(_scan_command_hint(_cleanup_command(home, args.install_id)))
+        return 1
+    _out(f"cleaned {len(plan.record_ids)} old DSH installation record(s)")
+    return 0
+
+
+def _cleanup_command(home: MemoryHome, install_id: str) -> str:
+    return (
+        f"jiuwen-memory cleanup {_quote_shell_arg(install_id)} "
+        f"--home {_quote_shell_arg(str(home.root.absolute()))}"
+    )
 
 
 # -- host hooks -------------------------------------------------------------- #
@@ -506,12 +627,7 @@ def _run_hook(args) -> int:
         token = (home.installs_dir / install_id / "token").read_text(encoding="utf-8").strip()
         discovery = live_discovery(home)
         if discovery is None:
-            # The hook may be the only process running: pull the service up once, with
-            # a short budget so a slow model load cannot stall the turn.
-            try:
-                discovery = ensure_service(home, timeout=5.0)
-            except Exception:  # noqa: BLE001 - recall is optional
-                return 2
+            return 2
         client = ServiceClient(discovery, token)
         body = {
             "host_session_id": event["host_session_id"],
@@ -553,9 +669,10 @@ def _run_op(args) -> int:
 
     home = _home(args)
     try:
-        discovery = live_discovery(home) or ensure_service(
-            home, timeout=10.0
-        )
+        discovery = ensure_service(home)
+    except ServiceUnavailable as exc:
+        _err(f"op show failed: {exc}")
+        return 1
     except Exception as exc:  # noqa: BLE001 - service unavailable
         _err(f"op show failed: {type(exc).__name__}")
         return 1
@@ -684,6 +801,13 @@ def _sync_install(home, host, install_id="", args=None):
         profile=(getattr(args, "profile", None) or None) if args else None,
         edition=(getattr(args, "edition", None) or None) if args else None,
         scope=(getattr(args, "scope", None) or None) if args else None,
+        include_suspended=_local_revoke(args),
+    )
+
+
+def _local_revoke(args) -> bool:
+    return (
+        getattr(args, "sync_action", "") == "revoke" and getattr(args, "delete", "none") == "none"
     )
 
 
@@ -727,7 +851,7 @@ def _run_sync(args) -> int:
         _out(json.dumps(install.sync or {}, ensure_ascii=False))
         return 0
     if args.sync_action == "task":
-        discovery = live_discovery(home) or ensure_service(home, timeout=10.0)
+        discovery = ensure_service(home)
         token = (home.installs_dir / install.install_id / "token").read_text(
             encoding="utf-8"
         ).strip()
@@ -785,20 +909,24 @@ def _run_sync(args) -> int:
     if grant is None:
         _err("sync is not granted; run `jiuwen-memory sync grant <host> --dir <dir>`")
         return 1
+    if _local_revoke(args):
+        set_sync_grant(
+            home, install.install_id, change_grant(grant, revoked=True), expected=install,
+        )
+        _out("sync revoked")
+        return 0
     if args.sync_action in {"revoke", "resolve", "recheck"}:
-        discovery = live_discovery(home) or ensure_service(home, timeout=10.0)
+        discovery = ensure_service(home)
         token = (home.installs_dir / install.install_id / "token").read_text(
             encoding="utf-8"
         ).strip()
         client = ServiceClient(discovery, token)
         if args.sync_action == "revoke":
-            delete = getattr(args, "delete", "none")
-            if delete != "none":
-                status, result = client.post("/local/sync/revoke", {"delete": delete})
-                if status != 200:
-                    _err(f"sync revoke cleanup failed: HTTP {status} {result.get('error', '')}")
-                    return 1
-                _out(json.dumps(result, ensure_ascii=False))
+            status, result = client.post("/local/sync/revoke", {"delete": args.delete})
+            if status != 200:
+                _err(f"sync revoke cleanup failed: HTTP {status} {result.get('error', '')}")
+                return 1
+            _out(json.dumps(result, ensure_ascii=False))
             set_sync_grant(home, install.install_id, change_grant(grant, revoked=True))
             _out("sync revoked")
             return 0
@@ -834,7 +962,7 @@ def _run_sync(args) -> int:
         "limit": getattr(args, "limit", None),
     }
     body = {key: value for key, value in body.items() if value is not None}
-    discovery = live_discovery(home) or ensure_service(home, timeout=10.0)
+    discovery = ensure_service(home)
     token = (home.installs_dir / install.install_id / "token").read_text(
         encoding="utf-8"
     ).strip()
@@ -999,6 +1127,7 @@ def _scan_parser(parser: argparse.ArgumentParser) -> None:
 def _scan_run_namespace(home: MemoryHome) -> argparse.Namespace:
     """Arguments of ``scan run`` with every option at its default."""
     return argparse.Namespace(
+        command="init",
         scan_action="run",
         home=str(home.root),
         add_dir=[],
@@ -1079,6 +1208,8 @@ def _scan_action_text(connection, home: MemoryHome | None = None) -> str:
         return f"resolve conflicting installations before connecting ({connection.reason})"
     if connection.state == "connected":
         return "none — already connected"
+    if connection.state == "suspended":
+        return "suspended by Swarm — use an explicit connection or retry authorized recovery"
     if connection.state in {"ignored", "disconnected"}:
         if not connection.can_include:
             return "manual confirmation required — multiple matching install records"
@@ -1127,7 +1258,8 @@ def _scan_consent(extra_dirs: Sequence[str], depth: int) -> str:
     if sys.platform == "win32":
         lines.append("Windows also checks desktop install registrations and product manifests")
     lines.append(
-        "found instances are connected automatically, and so are instances that appear later"
+        "when the service runs, it automatically connects discovered agents "
+        "and instances that appear later"
     )
     return "\n".join(lines)
 
@@ -1220,6 +1352,17 @@ def _scan_run(home: MemoryHome, args) -> int:
     if args.background:
         apply_host_homes(grant)
     report = probe_all(grant)
+    if args.background:
+        from jiuwen_memory_entry.local._swarm import _check_connection, _WorkerStopped
+
+        try:
+            _check_connection(home)
+        except _WorkerStopped:
+            _out("scan cancelled: Swarm stopped")
+            return 0
+        except (OSError, ValueError) as exc:
+            _err(f"scan cancelled: cannot verify Swarm Worker ({type(exc).__name__})")
+            return 1
     can_save_snapshot = not args.background or grant.auto_connect
     if not args.dry_run and can_save_snapshot:
         from jiuwen_memory_entry.local.portal_catalog import save_snapshot, scan_snapshot
@@ -1235,7 +1378,7 @@ def _scan_run(home: MemoryHome, args) -> int:
     )
     for result, connection in zip(report.results, connections, strict=True):
         _out(_scan_candidate_text(result, connection, home))
-    if args.dry_run:
+    if args.dry_run or (args.command == "init" and live_discovery(home) is None):
         _scan_notes(report)
         return 0
     chosen = found
@@ -1271,8 +1414,19 @@ def _scan_run(home: MemoryHome, args) -> int:
                     reconnecting.append(result)
         if not asked and not grant.auto_connect and found:
             _out("auto-connect is off: nothing was connected")
+    replacement_confirm = (
+        (lambda checked: _confirm_replacement(args, checked))
+        if not args.background and not args.yes and sys.stdin.isatty()
+        else None
+    )
+    replacement_options = {"check_replacements": True} if not args.background else {}
+    if replacement_confirm is not None:
+        replacement_options["replace_confirm"] = replacement_confirm
     outcomes = (
-        connect_results(home, chosen, confirm=_auto_confirm, background=args.background)
+        connect_results(
+            home, chosen, confirm=_auto_confirm, background=args.background,
+            **replacement_options,
+        )
         if chosen
         else []
     )
@@ -1282,6 +1436,7 @@ def _scan_run(home: MemoryHome, args) -> int:
             reconnecting,
             confirm=_auto_confirm,
             allow_excluded=True,
+            **replacement_options,
         )
         if reconnecting
         else []
@@ -1294,7 +1449,10 @@ def _scan_run(home: MemoryHome, args) -> int:
         if outcome.message:
             text += f" ({outcome.message})"
         _out(text)
-        failed = failed or outcome.state in {"incomplete", "aborted", "partial"}
+        failed = (
+            failed
+            or outcome.state in {"incomplete", "aborted", "partial", "needs_confirmation"}
+        )
     if not args.background:
         failed = not _scan_sync_prompts(home, [*chosen, *reconnecting], outcomes) or failed
     _scan_notes(report)
@@ -1739,6 +1897,8 @@ def _build_parser() -> argparse.ArgumentParser:
     _connect_parser(connect_parser)
     leave = sub.add_parser("disconnect", help="remove one host installation")
     _disconnect_parser(leave)
+    cleanup = sub.add_parser("cleanup", help="remove verified old DSH installation records")
+    _cleanup_parser(cleanup)
     hook = sub.add_parser("hook", help="host hook entry point (reads JSON on stdin)")
     _hook_parser(hook)
     migrate = sub.add_parser("migrate", help="switch a host from the old Runtime to this service")
@@ -1788,6 +1948,7 @@ def main(argv: list[str] | None = None) -> int:
         "service": _run_service,
         "connect": _run_connect,
         "disconnect": _run_disconnect,
+        "cleanup": _run_cleanup,
         "hook": _run_hook,
         "migrate": _run_migrate,
         "space": _run_space,
@@ -1821,4 +1982,4 @@ def register_handler(name: str, handler: Callable[[argparse.Namespace], int]) ->
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -388,7 +388,7 @@ def test_duplicate_ids_in_batch_fail_before_connection():
 
 def test_search_cosine_maps_distance_to_higher_is_better():
     store = make_store()
-    cursor = RecordingCursor(batches=[[("u1", 0.2, *SCOPE_PARAMS)]])
+    cursor = RecordingCursor(batches=[[("u1", 0.2)]])
     bind_cursor(store, cursor)
     hits = store.search(SCOPE, VectorQuery(vector=[1.0, 0.0, 0.0], top_k=5))
     assert [(h.id, h.score) for h in hits] == [("u1", pytest.approx(0.8))]
@@ -400,7 +400,7 @@ def test_search_cosine_maps_distance_to_higher_is_better():
 
 def test_search_orders_tied_rows_by_id_then_write_scope():
     store = make_store()
-    cursor = RecordingCursor(batches=[[("u1", 0.1, *SCOPE_PARAMS)]])
+    cursor = RecordingCursor(batches=[[("u1", 0.1)]])
     bind_cursor(store, cursor)
     store.search(SCOPE, VectorQuery(vector=[1.0, 0.0, 0.0]))
     statement = calls(cursor, "select id")[0][0]
@@ -414,7 +414,7 @@ def test_search_orders_tied_rows_by_id_then_write_scope():
 
 def test_search_l2_maps_euclidean_distance():
     store = make_store(metric_type="L2")
-    cursor = RecordingCursor(batches=[[("u1", 3.0, *SCOPE_PARAMS)]])
+    cursor = RecordingCursor(batches=[[("u1", 3.0)]])
     bind_cursor(store, cursor)
     hits = store.search(SCOPE, VectorQuery(vector=[1.0, 0.0, 0.0]))
     assert hits[0].score == pytest.approx(1.0 / (1.0 + 3.0))
@@ -423,7 +423,7 @@ def test_search_l2_maps_euclidean_distance():
 
 def test_search_pushes_metadata_filters_before_limit():
     store = make_store()
-    cursor = RecordingCursor(batches=[[("u1", 0.1, *SCOPE_PARAMS)]])
+    cursor = RecordingCursor(batches=[[("u1", 0.1)]])
     bind_cursor(store, cursor)
     query = VectorQuery(
         vector=[1.0, 0.0, 0.0],
@@ -437,17 +437,16 @@ def test_search_pushes_metadata_filters_before_limit():
 
 def test_recall_returns_metadata_in_same_query():
     store = make_store()
-    cursor = RecordingCursor(batches=[[("u1", 0.2, *SCOPE_PARAMS, '{"unit_id":"mem1"}')]])
+    cursor = RecordingCursor(batches=[[("u1", 0.2, '{"unit_id":"mem1"}')]])
     bind_cursor(store, cursor)
     hits = store.recall(SCOPE, VectorQuery(vector=[1.0, 0.0, 0.0]), output_fields=["metadata"])
-    assert hits[0].scope == SCOPE
     assert hits[0].id == "u1"
     assert hits[0].metadata == {"unit_id": "mem1"}
     [(statement, _)] = cursor.calls
     assert statement.startswith("select id") and "metadata" in statement
     assert "vec_totext" not in statement
 
-    plain = RecordingCursor(batches=[[("u1", 0.2, *SCOPE_PARAMS)]])
+    plain = RecordingCursor(batches=[[("u1", 0.2)]])
     bind_cursor(store, plain)
     hits = store.recall(SCOPE, VectorQuery(vector=[1.0, 0.0, 0.0]), output_fields=[])
     assert hits[0].metadata == {}
@@ -455,17 +454,16 @@ def test_recall_returns_metadata_in_same_query():
 
 def test_search_returns_metadata_only_when_requested():
     store = make_store()
-    row = ("u1", 0.25, *SCOPE_PARAMS, '{"entity_vector_owner_id":"e1"}')
+    row = ("u1", 0.25, '{"entity_vector_owner_id":"e1"}')
     with_meta = RecordingCursor(batches=[[row]])
     bind_cursor(store, with_meta)
     hits = store.search(SCOPE, VectorQuery(vector=[1.0, 0.0, 0.0], return_metadata=True))
     assert hits[0].metadata == {"entity_vector_owner_id": "e1"}
     assert ", metadata from" in calls(with_meta, "select id")[0][0]
 
-    without_meta = RecordingCursor(batches=[[("u1", 0.25, *SCOPE_PARAMS)]])
+    without_meta = RecordingCursor(batches=[[("u1", 0.25)]])
     bind_cursor(store, without_meta)
     plain = store.search(SCOPE, VectorQuery(vector=[1.0, 0.0, 0.0], return_metadata=False))
-    assert plain[0].scope == SCOPE
     assert plain[0].metadata is None
     assert ", metadata from" not in calls(without_meta, "select id")[0][0]
 

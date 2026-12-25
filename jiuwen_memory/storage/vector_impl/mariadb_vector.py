@@ -361,7 +361,7 @@ class MariaDBVectorStore(MySQLStoreBase, VectorStore):
     def record_ids_for_units(self, scope: Scope, unit_ids: list[str]) -> dict[str, list[str]]:
         """``UNIT_RECORD_LOOKUP`` 能力实现：按 metadata.unit_id 反查记录 id。
 
-        metadata 为无索引 JSON 列，代价 ∝ scope 行数（能力契约允许；量级预期见 F13）。
+        metadata 为无索引 JSON 列，代价 ∝ scope 行数（能力契约允许；量级预期见 F14）。
         """
         if not unit_ids:
             return {}
@@ -400,7 +400,7 @@ class MariaDBVectorStore(MySQLStoreBase, VectorStore):
             # MariaDB can score these as perfect matches even for orthogonal queries.
             where += " AND VEC_DISTANCE_EUCLIDEAN(embedding, %s) BETWEEN %s AND %s"
             where_params.extend([self._zero_vector, _MIN_COSINE_NORM, _MAX_VECTOR_NORM])
-        columns = f"id, {distance_fn}(embedding, %s) AS distance, {', '.join(_SCOPE_COLUMNS)}"
+        columns = f"id, {distance_fn}(embedding, %s) AS distance"
         if metadata:
             columns += ", metadata"
         # 父范围查询下同一个 id 可在多个子 Scope 各有一行且距离相同；排序键带上五维 Scope，
@@ -419,10 +419,9 @@ class MariaDBVectorStore(MySQLStoreBase, VectorStore):
                 ScoredHit(
                     id=str(id_),
                     score=to_score(float(distance)),
-                    scope=Scope(org=org, space=space, user=user, agent=agent, session=session),
                     metadata=json.loads(str(extra[0])) if metadata else {},
                 )
-                for id_, distance, org, space, user, agent, session, *extra in rows
+                for id_, distance, *extra in rows
             ]
 
         return self.run_in_transaction(go, action="mariadb vector search", read_only=True)
@@ -433,7 +432,6 @@ class MariaDBVectorStore(MySQLStoreBase, VectorStore):
             ScoredID(
                 id=hit.id,
                 score=hit.score,
-                scope=hit.scope,
                 metadata=hit.metadata if query.return_metadata else None,
             )
             for hit in hits
@@ -462,6 +460,9 @@ class MariaDBVectorStore(MySQLStoreBase, VectorStore):
                 StoreCapability.UNIT_RECORD_LOOKUP,
             }
         )
+
+    def similarity_metric(self) -> str | None:
+        return "cosine" if self._metric == "COSINE" else None
 
     def score_higher_is_better(self) -> bool:
         return True

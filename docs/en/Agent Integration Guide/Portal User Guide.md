@@ -113,6 +113,12 @@ HTTP Portal connections record the current HTTP address and the installation cre
 
 Disconnect removes entries that still match the installation record and identifies changes kept on disk. If an operation times out, scan again to see which clients connected. If a name conflicts with an existing entry, check that client’s configuration before retrying.
 
+If cleanup is still pending after disconnecting DSH, the local Portal shows a retry command when it can identify a single installation. Check that DSH is available, then run the command in a local terminal. On Windows, use PowerShell.
+
+After an upgrade or reinstall, select **Retry connection** if the standard DSH MCP entry still points to the same local service directory and the old installation directory is already gone. Reconnect DSH Desktop and Web UI separately.
+
+To switch services, disconnect from the original service first. If the original local installation record still exists, you can use the new CLI to run `jiuwen-memory disconnect <old-install-id> --home "<original-service-directory>"`. Use the full `JIUWEN_MEMORY_INSTALL` value from `profiles/desktop/cordis.patch.yml` or `profiles/web/cordis.patch.yml`. If the old entry lacks a service directory, back up the configuration and follow the ownership checks shown in Portal. Keep installation directories intact.
+
 The HTTP Portal supports both manual and scheduled connections for MCP memory reads and writes. The resident service management page, opened with `jiuwen-memory portal`, also supports local client hooks. In-process SDK Portals display the supported client catalog.
 
 #### Import existing WorkBuddy memories
@@ -166,13 +172,23 @@ DSH Desktop and Web UI share official conversations under the same configuration
 5. Select individual records or use **Select This Page** to copy them or export Markdown or
    JSON. **Forget Selected** is available when every selected record is active. The Portal
    processes each record individually and reports any failures when it finishes.
+   - To compare versions, set the status to **All** and select both entries on the same page.
+     Choose **Export Markdown with Sources** to include the status, source app and recording time
+     above each entry in a separate blockquote. The filename ends in `-with-source.md`. Bound experience entries show
+     the update time. Times use the browser's local time zone.
+   - A correction and its previous version can share a timestamp. Use **Active** and **Superseded**
+     to tell them apart. If any selected record cannot be read, no file is downloaded.
 
 Select **English** or **中文** in the top bar to switch the interface language. Current filters
 and search results stay in place.
 
 ## Browse task memory
 
-Open **Task Memory** from the sidebar. Filter by **Incomplete / Completed** or type to search task titles and descriptions. Select **Search** or press Enter to also search visible memory text. If the catalog is too large, enter a full task ID. Open a task to switch between **Sources** and **Timeline** and read the original text. Matching keywords have a pale yellow background; the selected memory has a warm background and amber border. The registry states `open` and `closed` display as **Incomplete** and **Completed** respectively; memory text does not change the registered state.
+Open **Task Memory** from the sidebar. Filter by **Incomplete / Completed** or type to search task titles and descriptions. Select **Search** or press Enter to also search visible memory text.
+
+Open a task to switch between **Sources** and **Timeline** and read the original text. Matching keywords have a pale yellow background. The selected memory has a warm background and amber border. The registry states `open` and `closed` display as **Incomplete** and **Completed** respectively. Memory text does not change the registered state.
+
+**Find a task when titles match.** Select **Copy task ID** in the task details and save the full ID. If the browser blocks clipboard access, select the ID and copy it manually. Paste it into the search box on the **Task Memory** list to find the task again, even when the catalog is too large to load. If the task does not appear, check the status filter and your read access to the current space.
 
 The host must bind the page to the space where its tasks are registered. For HTTP set `http.portal_task_space` on the server. For an SDK Provider set `portal={"task_space": "space-name"}`; a host holding the Runtime directly can use `portal.launch_url(task_space="space-name")`. The local service gives precedence to the installation's fixed project. A binding does not grant access: space and record read permissions still apply. The task page is read-only and does not change the memory library.
 

@@ -90,8 +90,7 @@ L0/L1 分层检索在 content（L2）之外，额外召回预生成的概要（L
    `system_metadata.<key>` 从对应真源字段复核，不 fallback。`RetrievedItem` 同时附带
    两个命名空间，调用方按接入形态决定是否暴露系统字段。
 
-1. **scope 是独立轴**
-   `ScoredUnit.scope` 仅用于核验真源归属，不改变查询和授权范围。
+1. **scope 是独立轴**  
    `scope: Scope` 作为 `Retriever.retrieve` / `Recaller.recall` 的显式第一入参贯穿全链路，不随 `RetrievalQuery` 携带、也不混进 `filters`。query 是"找什么"，scope 是"在谁的范围内找"。
 
 2. **读写同一套共享插件**  

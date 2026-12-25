@@ -12,7 +12,6 @@ from .feature import Entity
 from .filter import FilterExpr
 from .hierarchy import HierarchyKind, HierarchyRole
 from .memory import MemoryUnit
-from .scope import Scope
 
 
 class RecallChannel(str, Enum):
@@ -79,7 +78,6 @@ class ScoredUnit:
     score: float = 0.0
     channel: RecallChannel = RecallChannel.VECTOR
     evidence: list[ChannelEvidence] = field(default_factory=list)
-    scope: Scope | None = None  # 索引命中的写入归属，回读时核验
 
 
 @dataclass

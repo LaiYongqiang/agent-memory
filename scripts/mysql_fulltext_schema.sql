@@ -2,7 +2,7 @@
 -- MySQL Community Server 8.4 fulltext schema. Select the target database before running.
 -- For a custom table name, change the table identifier and configure params.table.
 --
--- 列宽与排序规则须与端口一致，否则端口在首次使用时拒绝启动：
+-- 首次连接校验主键列的宽度与排序规则。正文和词列校验类型、非空及 utf8mb4 字符集。
 --   id / scope 列 utf8mb4_0900_bin   —— 大小写敏感的精确等值（同 KV 端口）
 --   tokens_text 列参与 FULLTEXT 索引 —— 存放写入前预分词的空格分隔 token
 --
@@ -13,7 +13,7 @@
 -- 以默认 parser 覆盖两个方言。
 --
 -- 重跑保留已有表与数据。升级前用 SHOW CREATE TABLE 与 SHOW INDEX 核对
--- 引擎、排序规则、主键列序和 FULLTEXT 索引。
+-- 引擎、主键列序及排序规则、列定义和 FULLTEXT 索引。
 CREATE TABLE IF NOT EXISTS agent_memory_fulltext (
     id VARCHAR(165) NOT NULL,
     text LONGTEXT NOT NULL,

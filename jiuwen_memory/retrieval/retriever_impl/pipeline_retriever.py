@@ -1235,7 +1235,7 @@ def _materialize_recalled(
         materialized: list[ScoredMemoryUnit] = []
         for candidate in batch.candidates:
             unit = units.get(candidate.unit_id)
-            if unit is None or (candidate.scope is not None and unit.scope != candidate.scope):
+            if unit is None:
                 errors.append(
                     ChannelError(
                         batch.channel,

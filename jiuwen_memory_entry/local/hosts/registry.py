@@ -18,6 +18,7 @@ from jiuwen_memory_entry.local.hosts import (
     HookWriter,
     HostCapabilities,
     HostWriter,
+    RetiredCleanupWriter,
     TakeoverWriter,
 )
 from jiuwen_memory_entry.local.scan import PathView, ProbeResult
@@ -59,6 +60,7 @@ class HostSpec:
     mcp_writer: Callable[[], HostWriter]
     hook_writer: Callable[[], HookWriter] | None = None
     skill_writer: Callable[[], HostWriter] | None = None
+    retired_cleaner: Callable[[], RetiredCleanupWriter] | None = None
     default_hooks: bool = False
     native_hooks: bool = False
     manual_ok: bool = False
@@ -204,6 +206,8 @@ def _recognized(
     importable: tuple[str, ...],
     found: Sequence[Path] = (),
     memory_roots: Sequence[str] | None = None,
+    *,
+    blocker: str = "",
 ) -> ProbeResult:
     """``found`` when a feature path exists under ``root``, otherwise ``suspected``.
 
@@ -216,15 +220,18 @@ def _recognized(
         memory_roots=tuple(memory_roots) if memory_roots is not None else (str(root),),
         importable=importable,
         state="found" if found else "suspected",
+        blocker="" if found else blocker,
     )
 
 
-def _agent_executable(*names: str, extra_dirs: Sequence[Path] = ()) -> Path | None:
+def agent_executable(*names: str, extra_dirs: Sequence[Path] = ()) -> Path | None:
     """Resolve agent launchers from PATH and standard per-user script bins.
 
-    Desktop-launched Swarm processes may not inherit PATH additions made by uv
-    or Python installers. Check their standard Windows shim directories too.
+    Desktop-launched Swarm processes may not inherit PATH additions made after
+    startup. Recheck the user's saved Windows Path and standard install locations.
     """
+    from jiuwen_memory_entry.local.hosts import windows_desktop
+
     for name in names:
         found = shutil.which(name)
         if found:
@@ -235,7 +242,14 @@ def _agent_executable(*names: str, extra_dirs: Sequence[Path] = ()) -> Path | No
         value = os.environ.get(variable, "").strip()
         if value:
             base = Path(value).expanduser()
-            directories.extend((base / "uv" / "bin", base / "Python" / "Scripts"))
+            directories.extend((
+                base / "uv" / "bin",
+                base / "Python" / "Scripts",
+                base / "npm",
+            ))
+    directories.extend(windows_desktop.persistent_path_directories())
+    if os.name != "nt":
+        directories.extend((Path("/usr/local/bin"), Path("/opt/homebrew/bin")))
     for scheme in ("nt_user", "nt"):
         try:
             scripts = sysconfig.get_path("scripts", scheme)
@@ -262,7 +276,7 @@ def _probe_codex(view: PathView) -> list[ProbeResult]:
 
     home = codex_home()
     root = _visible_dir(view, home)
-    executable = _agent_executable("codex")
+    executable = agent_executable("codex")
     if root is None and executable is None:
         return []
     markers = _present(view, home, _CODEX_MARKERS) if root is not None else ()
@@ -276,6 +290,7 @@ def _probe_codex(view: PathView) -> list[ProbeResult]:
                 importable=_importable("codex"),
                 state="suspected",
                 reason="codex command not found; existing files may be left after uninstall",
+                blocker="client_not_installed",
             )
         ]
     return [
@@ -304,15 +319,16 @@ def _probe_dsh(view: PathView) -> list[ProbeResult]:
         for directory in (home / "profiles" / profile for profile in PROFILES)
         if view.is_dir(directory) and _config_target(view, directory / "cordis.patch.yml")
     ]
-    dsh_command = _agent_executable("dsh")
+    dsh_command = agent_executable("dsh")
     desktop_executable = desktop_first_launch(home)
     check_desktop_program = windows_desktop.winreg is not None
-    missing = bool(directories) and dsh_command is None
+    registered_dsh = desktop_executable if check_desktop_program else None
+    missing_hook = dsh_command is None
 
     def installed(profile: str) -> bool:
         if profile == "desktop":
             return not check_desktop_program or desktop_executable is not None
-        return dsh_command is not None
+        return dsh_command is not None or registered_dsh is not None
 
     first_found = next(
         (directory.name for directory in directories if installed(directory.name)), ""
@@ -323,7 +339,9 @@ def _probe_dsh(view: PathView) -> list[ProbeResult]:
         profile = directory.name
         found = installed(profile)
         owns_sessions = bool(first_found) and profile == first_found
-        reasons = ["dsh command not found; hook installation is unavailable"] if missing else []
+        reasons = (
+            ["dsh command not found; hook installation is unavailable"] if missing_hook else []
+        )
         if profile == "desktop" and check_desktop_program and desktop_executable is None:
             reasons.insert(
                 0, "DSH desktop executable not found; profile may be left after uninstall"
@@ -339,6 +357,7 @@ def _probe_dsh(view: PathView) -> list[ProbeResult]:
                 importable=importable if owns_sessions else (),
                 state="found" if found else "suspected",
                 reason="; ".join(reasons),
+                blocker="" if found else "client_not_installed",
             )
         )
     desktop = home / "profiles" / "desktop"
@@ -354,8 +373,28 @@ def _probe_dsh(view: PathView) -> list[ProbeResult]:
                     memory_roots=(),
                 )
             )
+    web_profile = home / "profiles" / "web"
+    if dsh_command is not None and "web" not in {directory.name for directory in directories}:
+        if _config_target(view, web_profile / "cordis.patch.yml"):
+            results.append(
+                ProbeResult(
+                    host="dsh",
+                    instance=_dsh_instance(profile="web"),
+                    evidence=(str(dsh_command),),
+                    memory_roots=(),
+                    importable=(),
+                    state="suspected",
+                    reason="DSH Web profile is not initialized; open it once before connecting",
+                    blocker="client_not_initialized",
+                )
+            )
     if not results and root:
-        return [_recognized("dsh", _dsh_instance(), root, importable)]
+        return [
+            _recognized(
+                "dsh", _dsh_instance(), root, importable,
+                blocker="client_not_installed",
+            )
+        ]
     return results
 
 
@@ -364,7 +403,7 @@ def _probe_hermes(view: PathView) -> list[ProbeResult]:
 
     home = hermes_home()
     root = _visible_dir(view, home)
-    executable = _agent_executable("hermes", "hermes-agent", extra_dirs=(home / "bin",))
+    executable = agent_executable("hermes", "hermes-agent", extra_dirs=(home / "bin",))
     if root is None and executable is None:
         return []
     if root is None:
@@ -387,6 +426,7 @@ def _probe_hermes(view: PathView) -> list[ProbeResult]:
                 "hermes command not found; existing files may be left after uninstall"
                 if executable is None else ""
             ),
+            blocker="" if executable is not None else "client_not_installed",
         )
     ]
     profiles = root / "profiles"
@@ -412,6 +452,7 @@ def _probe_hermes(view: PathView) -> list[ProbeResult]:
                             "hermes command not found; profile files may be left after uninstall"
                             if executable is None else ""
                         ),
+                        blocker="" if executable is not None else "client_not_installed",
                     )
                 )
     return results
@@ -536,6 +577,11 @@ def _probe_workbuddy(view: PathView) -> list[ProbeResult]:
                         else ""
                     )
                 ),
+                blocker=(
+                    "client_not_installed"
+                    if registered_app_missing or (projects[edition] and not evidence)
+                    else ""
+                ),
             )
         )
     return results
@@ -566,8 +612,9 @@ def _build_specs() -> dict[str, HostSpec]:
         ),
         "dsh": HostSpec(
             "dsh", CAPABILITIES["dsh"], DshMcpWriter, DshHookWriter,
-            skill_writer=MemorySkillWriter, instance=_dsh_instance,
-            upgrade_instance=_dsh_upgrade, probe=_probe_dsh, variants=PROFILES,
+            skill_writer=MemorySkillWriter, retired_cleaner=DshHookWriter,
+            instance=_dsh_instance, upgrade_instance=_dsh_upgrade,
+            probe=_probe_dsh, variants=PROFILES,
         ),
         "hermes": HostSpec(
             "hermes", CAPABILITIES["hermes"], HermesMcpWriter, HermesHookWriter,

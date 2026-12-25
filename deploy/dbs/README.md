@@ -15,3 +15,19 @@
 镜像安装 `agent` 可选依赖和 Anthropic SDK。构建时执行 `pip check` 并直接导入 Messages 客户端，缺包或接口不兼容会中止构建。这两项检查无需凭据，也不调用模型。
 
 使用 Claude 时将 `memory_api.llm.default.target` 设置为 `agent_core`，将该实例的 `params.client_provider` 设置为 `Anthropic`。配置好网关后按[Claude 连接用例](../../tests/integration/deploy/claude_gateway_smoke/README.md)验证请求头和实际回复。
+
+## Swarm 企业版兼容启动
+
+该镜像仍使用 `/app/agent-memory/docker/jiuwenswarm-ee/start.sh` 作为启动路径。未设置 `JIUWEN_MEMORY_ISSUE_TENANT_KEYS` 或值为 `false` 时，按原有命令加载 `/config/agent-memory.yaml`，监听 8137 并要求鉴权。
+
+复用已部署的单副本企业版服务时，保留原有运行 UID、卷和挂载权限，设置 `JIUWEN_MEMORY_ISSUE_TENANT_KEYS=true`。准备以下三处挂载后再启动。
+
+| 容器路径 | 内容 |
+| --- | --- |
+| `/tmp/agent-memory-config.yml` | 只读的完整企业版配置，使用 `api_key` 鉴权和 `memory` 密钥库 |
+| `/app/agent-memory/data` | 原有可写数据卷 |
+| `/run/memory-keys` | 原有可写密钥卷，保留 `registry`、`tenants` 和 `issuer` |
+
+配置缺失或密钥目录不可写时启动失败。此模式沿用企业版签发和恢复逻辑，数据后端由挂载的配置决定。变更镜像不会迁移存储，也不会自动修改 Runtime 或 AgentServer 挂载。请先在测试卷上验证首次签发、重启复用和跨会话检索。切换时确认旧实例已停止，避免两台实例同时写一份密钥卷。
+
+在仓库根目录运行 `bash deploy/dbs/swarm-compat/smoke.sh IMAGE`，使用混合镜像和一次性卷验证企业版启动。脚本使用离线数据配置，覆盖并发签发、租户隔离、跨会话检索、收到 SIGTERM 后重启复用，以及配置缺失时拒绝启动。数据库和模型连接另行通过部署冒烟用例验证。

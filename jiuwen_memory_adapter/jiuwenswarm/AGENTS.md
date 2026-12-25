@@ -52,6 +52,7 @@
 - 经验检索不按 experience_capabilities 或 tier 排除条件动作；该清单只用于非空时的技能同步筛选。空间授权及经验类型、类别过滤保持生效。
 
 - Team 显式工具支持 kind=daily，提交 infer=False、record_kind=daily 的单源项目日记；auto 和自动回写保留抽取。工具回执包含 written 和 status，零新增为 no_new_memory，不能向用户宣称新增成功；客户端计数来自完整返回数组，不能用首条 ID 估算。
+- Work 和 Code 的显式事实写入与普通对话自动回写均使用 `source_app="jiuwenswarm"`，`agent_label` 取自当前作用域的 `agent`。
 - Team 自动回写和主动提炼通过 add 的 `system_metadata["sources"]` 提交材料。用户原文、派单和交付均由宿主标记来源。
 - 普通 Work/Coding/Team 后台 `sync_turn` 捕获写入异常、记录警告并返回，不自动重试；面向 LLM 的显式读写工具统一返回 `{"success": true, ...}`（含 0 抽取/去重或 0 命中检索）或 `{"success": false, "error": "<安全原因>"}`，不再暴露 `stored`/`item_id`；HTTP/SDK 检索失败抛出异常，显式工具返回失败；普通 SDK 未开启文档模式时跳过群体项目补查；预取按来源独立降级；视频和 continuity 工具的调用错误带 `success: false`，作业状态、接续回执与未注册内部工具保留原格式；任务取消继续向上传播。
 - 6 个显式写入/编辑工具（`agent_memory_conclude`、`agent_memory_edit_md_file`、`agent_memory_coding_memory_write`、`agent_memory_coding_memory_edit`、`team_memory_write`、`team_memory_edit`）的工具描述与场景系统提示词统一约束为“仅在用户明确要求记住/保存或修改/更正/删除时调用”，常规对话与团队交付依赖后台自动抽取，避免主动调用双写。
@@ -60,6 +61,7 @@
 - 普通 Work/Coding 按场景策略执行；文档模式且已启用 Dreaming 的 SDK 会话可通过宿主共享 Runtime 登记个人任务。接续预取与回写保持优先，SDK 接续只注册任务/恢复工具，不将文档工具交给接续客户端。
 - 普通进程内 SDK 和 HTTP 的前台预读经本人授权读取 Dreaming 画像，将非空正文作为独立小节追加到原有预读。画像读取失败或不可用时保留原结果。HTTP 画像请求不改变普通记忆读写的熔断状态。USER.md 与相关记忆召回继续沿用各场景策略。
 - Local Provider 的自动轮次走本机 Hook，显式工具走同一服务的 /v1。服务按安装令牌核验项目并执行 Team 权限检查。普通轮次由服务复用 Work/Code/Team 场景策略。Portal 使用短时启动凭据。
+- Local Provider 的 `local_home` 可绑定宿主选择的专属目录；未传时沿用环境中的目录。关闭 Local 客户端时禁止自动重连，并与正在建立的连接串行；Provider 仅释放租约和客户端，独立服务的所有权与退出等待由常驻 Worker 持有。
 - Local 场景的 recall 和 capture 请求级 project 均取安装空间。recall 的 scene.project 沿用 SDK/HTTP 的业务项目解析，Team 优先使用群体项目坐标，缺失时沿用构造项目。capture 只传 scene_route 摘要用于匹配，复用该轮已保存的场景。Team 构造项目回退仅用于普通项目补召，不得补入可信群体坐标。
 - Local Work/Code 的显式搜索和普通正文预取可以向本机服务声明同安装项目共享层查询。服务只在默认文档 / SQLite 装配中验证已连接安装和安装项目后，分别调用原有单 Scope 检索，再按各路名次轮流合并并去重；私有路保留文档 `project` 条件，共享路匹配空 `project`，其他过滤不变。业务项目仍通过 `scene.project` 进入文档坐标；画像溢出、Team 和通用客户端不启用共享双查，自动预取共用原有时限，跨 Scope 分数不直接比较。其他连接方式保持单 Scope。
 - Swarm 的本机 Team 成员管理通过 Provider 的公开 `local_collective_membership()` 取得安装归属和成员操作。Provider 持有并关闭底层连接，宿主在 Provider 的使用周期内调用成员操作。
@@ -96,7 +98,7 @@
 
 ## 与其他子目录的边界
 
-本机连接模式（F17）：`connection="local"` 的 `_LocalClient` 经 `ensure_service` 发现本机服务，读取 `installs/<install_id>/token`。场景客户端按服务登记的安装主体和项目构造数据请求。本机客户端的 `prefetch` 调 `/local/hook/recall`，`sync_turn` 调 `/local/hook/capture`；轮次标识优先使用 `event_id`，否则由 `prefetch` 生成并在 `sync_turn` 复用，两者皆无时跳过写入。租约随 Provider 生命周期获取和释放，服务独立运行。连接建立失败时客户端重新发现服务并重建 HTTP/Service 客户端后重试一次；已发出的请求超时不重试。`export_actor()` 返回 `bound_scope()` 五维，供 `migrate jiuwenswarm --actor-from-host` 使用。本机模式不注册视频工具。
+本机连接模式（F17）：`connection="local"` 的 `_LocalClient` 经 `ensure_service` 只发现已运行的本机服务，首次连接和重试都不能启动服务，读取 `installs/<install_id>/token`。场景客户端按服务登记的安装主体和项目构造数据请求。本机客户端的 `prefetch` 调 `/local/hook/recall`，`sync_turn` 调 `/local/hook/capture`；轮次标识优先使用 `event_id`，否则由 `prefetch` 生成并在 `sync_turn` 复用，两者皆无时跳过写入。租约随 Provider 生命周期获取和释放，Provider 关闭不触发停服。连接建立失败时客户端重新发现服务并重建 HTTP/Service 客户端后重试一次；已发出的请求超时不重试。`export_actor()` 返回 `bound_scope()` 五维，供 `migrate jiuwenswarm --actor-from-host` 使用。Work 场景在 HTTP 和 Local 初始化时读取 `/healthz`，仅在 `video_ingest` 为布尔真时提供视频提交和查询工具。两个请求沿用同一鉴权和 Scope 映射。Local 使用安装主体和安装空间，工具参数 project 只用于业务归属。不要读取或上传客户端路径。
 
 Work／Code 安全接线复用已安装的 memoryVault，身份和轮次绑定、MCP 连接及扩展生命周期由 Swarm 宿主负责。
 安全 Rail 必须挂载到 Swarm 管理的会话 DeepAgent 上，缺少原生实例时拒绝装配。

@@ -58,7 +58,7 @@ SDK/httpx 默认的公共 CA 校验（实测 openai SDK 默认 `verify_mode=CERT
 加密开关只存在于 `base_url` 的 scheme。若放行 `http://`，证书参数会被传入却不生效，
 请求以明文发出而调用方以为已加密。生产配置误写成 `http://` 是本校验的主要拦截目标。
 
-`base_url` 为空时放行——SDK 会回落到内置官方端点，均为 https。
+提供内置官方 HTTPS 端点的 SDK 允许省略 `base_url`。`http_json` 没有默认端点，必须显式配置完整的 HTTPS 地址。
 
 ### 四、缺证书时放行，回落系统 CA
 

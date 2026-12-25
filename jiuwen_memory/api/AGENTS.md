@@ -223,6 +223,7 @@ MemoryAPI.method(scope=target, security=RequestSecurityContext)
 
 - dreaming 驱动提交派生任务后须立即调用 `link_child`，两步之间不得让出调度循环，以便执行前绑定父任务取消生命周期。注销先持久化 `CANCEL_REQUESTED`，Driver 在 tick 开头和提交前复核 `state + generation + job_id`；阻塞式 Scheduler 调用不得发生在协调器短状态锁内。
 - 主备模式仅将分布式锁竞争视为正常待命。Coordinator 串行处理竞选、恢复和周期写请求，Runtime 在调度器收尾前停止并等待竞选。
+- 单实例仅在常驻启动恢复时有界等待残留租约，等待可由关闭请求中断。文件锁冲突、后端异常以及在线注册和注销不进入启动重试。获锁后重读注册表再换绑任务。
 - dreaming 的 `created_by` 保留五维 actor，并由 API 写入私有 `_request_context_v1` 字符串快照。
   恢复只从服务端注册表读快照，保留原角色、到期时间、凭据复核能力及委托 ID；每 tick
   生成新的受控请求上下文，再走唯一 PEP。只有 actor 的旧记录跳过恢复，不能补猜身份。
@@ -379,6 +380,8 @@ query_ops 消费 retrieval_pipeline 扩展键并写入 RetrievalQuery.pipeline�
 Trace 装配为每个 API、Scheduler 与摄入执行器绑定独立策略及具名插件，Access 通过
 begin_api_trace 选择本实例策略。成功装配才更新进程内 begin_trace 的 legacy 默认值。
 trace 文件插件与其他 runtime 资源共同在后台屏障后释放，装配失败关闭新建 sink。
+普通 Runtime 通过 `AssemblyContext.register_close` 接收插件关闭回调，覆盖延迟创建的模型。
+托管快照仍由配置源释放，装配根不依赖具体模型实现。
 
 经验按作者清除在回调运行时发现同组织的经验效用空间，不依赖预先配置空间清单；周期整理仍由任务注册范围和逐桶鉴权约束。
 

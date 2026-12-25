@@ -568,22 +568,22 @@ def test_standard_store_manager_replaces_only_vector_backend(vec_store, vector_t
             manager.health()
 
 
-def test_search_and_recall_return_write_scopes(vec_store):
+def test_search_and_recall_match_child_scopes(vec_store):
     parent = replace(SCOPE, space="", session="")
     s1, s2 = (replace(parent, session=name) for name in ("s1", "s2"))
     for key, scope in [("one", s1), ("two", s2), ("shared", s1), ("shared", s2)]:
-        vec_store.insert(scope, [record(key)])
+        vec_store.insert(scope, [record(key, origin=scope.session)])
     for key in ("org", "space", "user", "agent"):
         vec_store.insert(replace(s1, **{key: "foreign"}), [record(key)])
     query = VectorQuery(vector=record("q").vector, top_k=20)
-    expected = sorted([("one", s1), ("two", s2), ("shared", s1), ("shared", s2)],
-                      key=lambda pair: (pair[0], pair[1].session))
+    expected = [("one", "s1"), ("shared", "s1"), ("shared", "s2"), ("two", "s2")]
     for fields in ([], ["metadata"]):
         hits = vec_store.recall(parent, query, output_fields=fields)
         ids = vec_store.search(parent, replace(query, return_metadata=bool(fields)))
         for results in (hits, ids):
-            assert sorted([(r.id, r.scope) for r in results],
-                          key=lambda pair: (pair[0], pair[1].session)) == expected
+            assert [r.id for r in results] == [key for key, _ in expected]
+            if fields:
+                assert [(r.id, r.metadata["user_metadata.origin"]) for r in results] == expected
     assert {r.id for r in vec_store.search(s2, query)} == {"two", "shared"}
     assert "agent" in {r.id for r in vec_store.search(replace(parent, agent=""), query)}
 
@@ -593,36 +593,11 @@ def test_tied_rows_across_child_scopes_are_cut_in_primary_key_order(vec_store):
     # The later session is written first, so insertion order disagrees with key order.
     late, early = replace(parent, session="zz"), replace(parent, session="aa")
     for scope in (late, early):
-        vec_store.insert(scope, [record("same")])
-    query = VectorQuery(vector=record("q").vector)
+        vec_store.insert(scope, [record("same", origin=scope.session)])
+    query = VectorQuery(vector=record("q").vector, return_metadata=True)
     [hit] = vec_store.search(parent, replace(query, top_k=1))
-    assert (hit.id, hit.scope.session) == ("same", "aa"), "tied rows must be cut in scope order"
-    assert [(r.id, r.scope.session) for r in vec_store.recall(parent, query, output_fields=[])] == [
+    assert (hit.id, hit.metadata["user_metadata.origin"]) == ("same", "aa")
+    hits = vec_store.recall(parent, query, output_fields=["metadata"])
+    assert [(r.id, r.metadata["user_metadata.origin"]) for r in hits] == [
         ("same", "aa"), ("same", "zz"),
     ], "recall must return tied rows in scope order"
-
-
-def test_cross_session_vector_identity_through_split_and_recaller(vec_store):
-    from jiuwen_memory.common.type_def import ParsedQuery
-    from jiuwen_memory.storage.domain_store_impl.vector_recaller import VectorRecaller
-    from jiuwen_memory.storage.store_manager_impl import CompositeStoreManager
-
-    parent = replace(SCOPE, session="")
-    a, b = (replace(parent, session=name) for name in ("a", "b"))
-    vec_store.insert(a, [record("same", unit_id="first")])
-    vec_store.insert(b, [record("same", [0.6, 0.8] + [0.0] * 6, unit_id="second")])
-    query = VectorQuery(record("q").vector, top_k=2)
-    routed = ShardRoutedVectorStore(
-        resolver=RuleBasedShardResolver(shards=["main"], default_shard="main", rules=[]),
-        locator=LazyShardLocator("default"),
-        mode="split",
-        stores={"main": vec_store},
-    )
-    for store in (vec_store, routed):
-        assert [h.scope for h in store.search(parent, query)] == [a, b]
-        assert [h.scope for h in store.recall(parent, query)] == [a, b]
-        recaller = VectorRecaller(CompositeStoreManager(vector=store))
-        hits = recaller.recall(parent, ParsedQuery(vector=query.vector), 2)
-        assert [h.unit_id for h in hits] == ["first", "second"]
-        assert [h.score for h in hits] == pytest.approx([1.0, 0.6])
-        assert [h.scope for h in hits] == [a, b]

@@ -229,7 +229,7 @@ def record_schema(monkeypatch, dialect, overrides=None):
     """用指定的数据库目录响应，驱动公开 health() 的首次连接和建表路径。"""
     version = "11.8.8-MariaDB" if dialect == "mariadb" else "8.4.13"
     comment = "MariaDB Server" if dialect == "mariadb" else "MySQL Community Server"
-    metadata_type = "longtext" if dialect == "mariadb" else "json"
+    metadata = ("longtext", "NO", "utf8mb4") if dialect == "mariadb" else ("json", "NO", None)
     primary = ("scope_org", "scope_space", "scope_user", "scope_agent", "scope_session", "id")
     columns = (*primary, "text", "tokens_text", "metadata")
     ddl = "CREATE TABLE t (\n  `metadata` longtext NOT NULL CHECK (json_valid(`metadata`))\n)"
@@ -242,7 +242,7 @@ def record_schema(monkeypatch, dialect, overrides=None):
             for name in primary
         ],
         "select engine": ("InnoDB",),
-        "column_name = 'metadata'": (metadata_type, "NO"),
+        "column_name = 'metadata'": metadata,
         "column_name in ('text', 'tokens_text')": [
             ("text", "longtext", "NO", "utf8mb4"), ("tokens_text", "mediumtext", "NO", "utf8mb4"),
         ],
@@ -350,9 +350,16 @@ def test_padding_cannot_exceed_server_maximum(dialect, monkeypatch):
     ],
 )
 def test_preexisting_metadata_column_must_be_json_not_null(dialect, column, monkeypatch):
-    record_schema(monkeypatch, dialect, {"column_name = 'metadata'": column})
+    record_schema(monkeypatch, dialect, {"column_name = 'metadata'": (*column, "utf8mb4")})
     with pytest.raises(ValidationError, match="JSON NOT NULL"):
         make_store(dialect, auto_create_schema=False).health()
+
+
+def test_mariadb_metadata_requires_utf8mb4(monkeypatch):
+    column = ("longtext", "NO", "latin1")
+    record_schema(monkeypatch, "mariadb", {"column_name = 'metadata'": column})
+    with pytest.raises(ValidationError, match="metadata must use utf8mb4"):
+        make_store("mariadb", auto_create_schema=False).health()
 
 
 def test_mariadb_longtext_metadata_without_json_valid_check_is_rejected(monkeypatch):
@@ -477,10 +484,10 @@ def test_empty_batches_touch_no_connection(dialect):
 def test_search_combines_scope_filter_and_match_then_ranks_in_application(dialect):
     store = make_store(dialect)
     rows = [
-        ("d2", "存款_ 利率_ 下调_ 汇率_", *SCOPE_PARAMS),  # 1/4
-        ("d1", "今天_ 银行_ 汇率_ 上涨_", *SCOPE_PARAMS),  # 1/4，id 在前
-        ("d3", "汇率_ 汇率_ 汇率_", *SCOPE_PARAMS),  # 重复词各计一次：3/3
-        ("d4", "外汇_ 牌价_", *SCOPE_PARAMS),  # 未命中查询词：得 0 分，不出现
+        ("d2", "存款_ 利率_ 下调_ 汇率_", "{}"),  # 1/4
+        ("d1", "今天_ 银行_ 汇率_ 上涨_", "{}"),  # 1/4，id 在前
+        ("d3", "汇率_ 汇率_ 汇率_", "{}"),  # 重复词各计一次：3/3
+        ("d4", "外汇_ 牌价_", "{}"),  # 未命中查询词：得 0 分，不出现
     ]
     cursor = RecordingCursor(batches=[rows])
     bind_cursor(store, cursor)
@@ -488,7 +495,6 @@ def test_search_combines_scope_filter_and_match_then_ranks_in_application(dialec
         SCOPE,
         TextQuery(text="汇率 的", top_k=2, filters=FilterClause("unit_type", FilterOp.EQ, "fact")),
     )
-    assert all(hit.scope == SCOPE for hit in hits)
     assert [(hit.id, hit.score) for hit in hits] == [("d3", 1.0), ("d1", 0.25)]
     select_sql, params = calls(cursor, "select id, tokens_text")[0]
     assert "match(tokens_text) against(%s in boolean mode)" in select_sql
@@ -525,7 +531,7 @@ def test_query_of_pure_punctuation_returns_nothing(dialect):
 @pytest.mark.parametrize("dialect", DIALECTS)
 def test_document_without_tokens_is_skipped_by_ranking(dialect):
     store = make_store(dialect)
-    cursor = RecordingCursor(batches=[[("d1", "", *SCOPE_PARAMS)]])
+    cursor = RecordingCursor(batches=[[("d1", "", "{}")]])
     bind_cursor(store, cursor)
     assert store.search(SCOPE, TextQuery(text="汇率", top_k=5)) == []
 
@@ -533,17 +539,16 @@ def test_document_without_tokens_is_skipped_by_ranking(dialect):
 @pytest.mark.parametrize("dialect", DIALECTS)
 def test_recall_returns_metadata_and_search_does_not_fetch_it(dialect):
     store = make_store(dialect)
-    cursor = RecordingCursor(batches=[[("d1", "汇率_", *SCOPE_PARAMS, '{"unit_id":"mem1"}')]])
+    cursor = RecordingCursor(batches=[[("d1", "汇率_", '{"unit_id":"mem1"}')]])
     bind_cursor(store, cursor)
     hit = store.recall(SCOPE, TextQuery(text="汇率", top_k=5), output_fields=["metadata"])[0]
-    assert hit.scope == SCOPE
     assert hit.id == "d1" and hit.metadata == {"unit_id": "mem1"}
-    assert "scope_session, metadata from" in cursor.calls[0][0]
+    assert "select id, tokens_text, metadata from" in cursor.calls[0][0]
 
-    cursor = RecordingCursor(batches=[[("d1", "汇率_", *SCOPE_PARAMS)]])
+    cursor = RecordingCursor(batches=[[("d1", "汇率_")]])
     bind_cursor(store, cursor)
     assert store.search(SCOPE, TextQuery(text="汇率", top_k=5)) != []
-    assert "scope_session from" in cursor.calls[0][0]
+    assert "select id, tokens_text from" in cursor.calls[0][0]
 
 
 @pytest.mark.parametrize(

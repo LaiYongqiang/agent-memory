@@ -38,6 +38,7 @@
 | `ingest_cancellation.py` | 摄入任务局部取消信号、检查点异常、可唤醒等待、提交检查点与按 Scope 递交已创建 ID 的回调；不依赖 control、不读取业务 metadata |
 
 | `text_split.py` | 摄入与内容型 prompt 共用段落切分；可选 boundary 回调只向前调整硬切点，不扩大长度上限 |
+| `redis_compat.py` | Redis KV 和锁共用的配置解析、脚本命令拒绝分类、客户端降级状态与 WATCH 并发控制。redis-py 按需导入。事务确认开启后方可发送业务命令。连接错误和提交结果不明须保留后端错误语义。 |
 | `_support.py` | 跨层共用的小工具：配置值布尔归一（`as_bool`）、本地模型来源与 CPU fp16 降级解析（`resolve_model_source`/`resolve_effective_fp16`）、SSL 配置读取与装配期校验（`SslConfig`/`build_ssl_config`/`require_tls_scheme`/`require_ca_file`/`outbound_verify`/`read_ssl_config`/`reject_url_tls_params`）、scope 命名空间渲染（`SCOPE_NAMESPACE_VERSION="v2/"`/`SCOPE_DIMS`/`scope_segments`/`decode_scope_segment`/`scope_namespace`/`scope_namespace_max_length`/`scope_namespace_logical_id`/`scope_path_parts`/`scope_namespace_key`：段单射，`%`、`/`、`:` 可逆转义、空维占 `_`，维度取值不可作路径分量时抛 `ValidationError`；版本 token 含 `/` 与旧编码键空间结构上不相交，路径型后端以完整 scope 的 SHA-256 全长摘要（64 位小写十六进制）作目录分量以保证目录名 ≤255 字节且不依赖短指纹，图/融合按段长前缀拼接同一摘要）、后端异常归一（`wrap_backend`）；storage、lock 与出站客户端共用，避免各写一份 |
 | `_import_support.py` | 导入容错样板的唯一归属地（`import_optional`/`import_required`/`import_required_attr`）：装配各 `*_impl` 包触发 `@Producer.register` 时逐个隔离可选依赖，单个缺失只让该插件缺席、不连坐同批其他插件、不阻断 `MemoryAPI` 构造。刻意与 `_support.py` 分家——后者讲配置值语义且连带 `type_def`/`Factory`/`errors`，本模块讲导入机制且**只依赖标准库**（51 个 `*_impl`/bootstrap 消费点各自 import 一次，自身须停在零项目依赖）；**不得**引入任何 `jiuwen_memory` 内部对象，以免装配期导入顺序反受各层先后影响。接入侧另有一份 `jiuwen_memory_entry/core/import_support.py`——Access 只允许依赖 `jiuwen_memory.api`（见 `tests/unit/api/test_access_api_boundary.py`），两侧不复用 |
 | `log/` | SDK 运行日志入口：`base.py` 的 `get_logger` 用于获取日志器，`setup_logging` 设置当前进程共用的 SDK 日志输出，接收 `agent_memory.*` 和 `jiuwen_memory.*` 两种名称。`privacy_filter.py` 同时提供安全故障诊断（独立 StreamHandler 直接 emit 到 stderr，不挂日志器、不经过业务 Handler，失败返回状态并防止递归）、脱敏过滤器及 `install_privacy_filter` / `redact_for_log` / `metadata_for_log` / `scope_for_log`。输出前先脱敏，`log_filters` 按业务/内置分别编译和应用正文正则，每个输出拿到单独的日志记录；不修改业务进程的全局日志器、业务对象或 API 响应，仍保留字段结构和经调用点确认的 MemoryUnit 技术 ID |
@@ -45,7 +46,6 @@
 | `plaintext.py` | 继承 BackendError 的内部非信封拒绝信号；不实现密码学算法或新增 API 错误结果值 |
 | `type_def/` | 核心数据类型定义目录 |
 | `type_def/memory.py` | MemoryUnit/Relation/Segment/Temporal/ContentLayers 等；MemoryUnit id 在完整 Scope 内唯一；KV key 前缀 `MEMORY_KEY_PREFIX`/`memory_key`（建索引记忆 `/memory/{id}`）。`ContentLayers`(l0/l1) 为分层披露标注，由 LayerAnnotator 对超阈 content 产出。`ImportanceCategory` 枚举（七个默认重要度类别，与 `MemoryTier` 正交）及 `system_metadata` 语义键常量 `ORIGIN_KEY` / `ORIGIN_ORIGINAL="original"` / `ORIGIN_INFER="inferred"` / `IMPORTANCE_KEY` / `MESSAGE_ROLE_KEY`（F16，同历史 `"role"` 均不向派生记忆传播） / `SYSTEM_T_EVENT_FROM_CONTENT_KEY`（正文推导 t_event 内核标记，不向派生传播） |
-| `type_def/retrieval.py` | `ScoredUnit.scope` 可选，表示命中行写入归属，供物化时核验。 |
 | `type_def/scope.py` | Scope：`org/space/user/agent/session` 五维归属；非空 `space` 是全局唯一的逻辑隔离标识且为 keyword-only，旧位置参数保持 `org/user/agent/session` 顺序。另有 `KERNEL_COORD_KEYS`（内核自带归属坐标实体名）、`SCOPE_DIMS`（由 `Scope` 字段动态派生并由 `common/_support.py` 再导出）、`HARD_PARTITION_SCOPE_DIMS`（由 `SCOPE_DIMS` 剔除 `KERNEL_COORD_KEYS` 动态派生）与纯空间判定 `is_pure_space_scope(scope)`；`scoped_unit_key` 以 `ScopedUnitKey` 返回用于巩固与存储匹配的完整五维 Scope 和单元 ID |
 | `type_def/filter.py` | FilterClause/FilterGroup/FilterExpr 及 normalize/evaluate；统一 API、检索和存储的树形过滤契约。保留字段 `storage_shard` 是内置过滤字段（共享向量/全文索引的分片标签，由 storage 写入并覆盖同名输入，F09 D8） |
 | `type_def/memory_filter.py` | MemoryUnit 字段投影与 FilterExpr 公共求值；供 retrieval 真源复核和 KV list 兼容实现共用。`memory_field_value(unit, field)` 公开只读取值投影（与过滤同源），供 F09 分片规则复用 |
@@ -55,19 +55,19 @@
 | `experience.py` | 经验记忆的效用域共用部件（mem2.0，F08）：效用/统计/复现作者/类别计数/基线/清除标记的键构造与 `UtilityStore` 读写、`AttributionEvent`/`ReproductionEvent`/`StatsRecord`、策略取值常量（证据权重、质量与排序参数、隔离期 7 天、复现上限 2）、质量分四函数（`weighted_count`/`validity`/`freshness`/`quality_score`）、`usage_ref` 编解码、效用事件聚合（`aggregate_utility` 从事件全量重算，`prior` 只带过聚合不产生的字段）。构建侧（写入）与检索侧（选取）共用——分家线是读者：效用域记录的读取方横跨两层，轨迹/判定记录等构建侧专用部件留在 `construction/experience.py` |
 | `factory/factory.py` | Factory 基类：`TOP_NAME` 注册 + 三接口 `build`/`build_named`/`dep`；`registration_key` 提供不暴露注册表的 builder 身份比较；注册表属 Producer，InstanceCache 属 AssemblyContext；builder 内继承缓存上下文，根注入/查询显式传 ctx（配置数据结构在 `config/context.py`） |
 | `loop_runner.py` | 实例持有的后台事件循环线程；惰性启动，`close` 停止循环并回收异步生成器、默认线程池和线程，关闭后不可重启 |
-| `embedder/` | Embedder 插件目录（接口 + 实现）。http_json_embedder.py 注册 http_json，逐条调用完整 HTTPS 地址，保持输入顺序并校验维度。此实现允许通过实例参数 `params.skip_tls_verify: true` 开启测试例外，默认校验证书与主机名 |
+| `embedder/` | Embedder 插件目录（接口 + 实现）。http_json_embedder.py 注册 http_json，装配及每批调用前核对声明的完整 HTTPS 地址，逐条按总时限发送，保持输入顺序并校验维度。实例复用有并发上限的线程池，通过 register_close 注册关闭回调。装配时校验并复制 request_template，逐条填充 text、model 和 request_id，禁止执行表达式。此实现允许通过实例参数 `params.skip_tls_verify: true` 开启测试例外，默认校验证书与主机名 |
 | `chunker/` | Chunker 插件目录 |
 | `tokenizer/` | Tokenizer 插件目录 |
 | `normalizer/` | Normalizer 插件目录（passthrough / routing / video）；passthrough 只接已是 UTF-8 文本的 TEXT/CODE，DOCUMENT 需专用解析器；`ensure_normalizer_supports` 是共用模态能力门禁；`structured_modalities()` 声明哪些模态的规约结果是结构化中间产物（video 声明 VIDEO，routing 按分派汇总，其余缺省空集），接入层据此跳过预切分；视频 ASR 支持 OpenAI transcription 与 DashScope filetrans；内置视频文件读取统一经过 LocalMediaImports 准入及私有副本 |
 | `feature_extractor/` | FeatureExtractor 插件目录 |
-| `llm/` | 请求级 ChatUsage 仅记录数量与结束原因。LLM 插件目录（`echo` / `openai` / `dashscope`）；托管配置源提供 `build_model` 时，具名 builder 在读取参数前交回当前完整快照构造，普通配置源沿用原装配路径 |
+| `llm/` | 请求级 ChatUsage 仅记录数量与结束原因。LLM 插件目录（`echo` / `openai` / `dashscope` / `anthropic`，兼容 `agent_core`）；托管配置源提供 `build_model` 时，具名 builder 在读取参数前交回当前完整快照构造，普通配置源沿用原装配路径 |
 | `reranker/` | Reranker 插件目录（`base.py` 契约：`rerank(query, units)` 入参为 `list[MemoryUnit]`，实现可消费 `unit.content/tier/temporal/tags/entities/provenance` 多字段；`rerank_texts` 为 str 兼容入口、`resolve` 为可选去重/冲突消解入口——`resolve(query, units, scores=None)`，`scores` 供调用方复用精排分避免二次打分，两者非抽象默认实现，另含 `RerankResolution`/`DuplicateGroup` 数据结构）。实现目录当前：`overlap` / `bge_reranker` / `api` / `llm`（F10，`llm_reranker.py`：LLM 打分 + 语义去重/冲突消解，裁决为确定性元数据规则、不靠 LLM 自由发挥；送 LLM 候选受条数上限 + 总字符预算约束，被截断候选只保留不丢） |
-| `llm/llm_impl/agent_core_llm.py` | `agent_core` 可选入口。通过 `llm/headers.py` 按实例读取和校验网关附加头 |
+| `llm/llm_impl/anthropic_llm.py` | `anthropic` 负责装配和晚绑定，`_anthropic_messages.py` 按需加载官方 SDK，`llm/gateway.py` 校验地址、实例和 SDK 请求头 |
 | `audit/` | AuditLogger 插件目录；内存 / SQLite 后端实现 ChainedAuditStore；`protected_audit_logger.py` 的 `ProtectedAuditLogger` 把 record 委派审计完整性 provider、query 透传，并在构造时校验 provider chain store 与 logger 是同一对象；经内核显式装配，写链失败锁存 degraded，mutation 预检失闭，detail 在写入边界过滤 |
 | `security/protection/local_media.py` | `LocalMediaImports`：服务端落点 Scope 与本地媒体目录绑定，仅接绝对源路径；POSIX 校验配置根设备号/inode 并从根 dir_fd 逐段打开，每次暂存使用独立任务子目录，描述符通过显式上下文成对释放；空策略拒绝，不依赖 privacy，也不把身份下传给业务层。 |
 | `egress.py` | 出站数据去向声明与清单（F17 D9）：`declare(namespace, target, remote, sends, endpoint_param)` 登记组件；`EgressInventory.from_settings` 从 `memory_api` 生成报告，未声明组件一律显示 `unknown`，本地组件显示 `local`。实现位于各出站组件的注册模块末尾，S09 不变量 16 要求新增出站组件必须声明。内置构建/控制类组件由 `_BUILTIN_LOCAL`（命名空间 → 内置 target）集中登记为本地，只按 target 放行，同类别的第三方插件未声明时仍为 `unknown`；新增内置实现须同步补表。 |
 | `security/` | 安全能力的唯一归属地（设计维护页 F04，公开契约 S10）。PR1 已实装认证、保护与静态加密；`authentication/` 提供 Authenticator、PrincipalKeyStore 与 CredentialStatusRegistry，唯一实现目录是其内部的 `authentication/authentication_impl/`，包含 api_key / dev / trusted 三种认证器及凭据存储实现。进程内调用方经 `request_context.internal_context(authenticator)` 显式穿过认证边界，身份由传入的认证器产出、调用方不能自述身份（legacy 桥与公共 `ScopedAuthenticator` 均已删除，测试替身在 `tests/support/`）。PR2 在 `authorization/authorization_impl/` 提供 Standard/Routing/SpaceAware Authorizer 及 memory/SQLite GrantStore、DelegationStore；冻结约束是 MemoryAPI/Authorizer 唯一 PEP/PDP、凭据逐请求在线复核且旧 PermissionManager 不进入生产路径。`audit_integrity/` 注册可选 chained_hmac provider，提供版本化 HMAC、稳定快照增量验证及有界 CAS。`request_context.py` 提供受控上下文构造。安全注册入口统一使用 `import_required` 记录并重抛依赖导入错误。另含空间级授权事实与谓词纯函数（见 `docs/features/control/F07-collective-memory-design.md`）。 |
-| `lock/` | LockProvider 横切接口目录：互斥原语（接口 + `redis` / `memory` 实现）。`MutexScope` 声明实现的互斥范围（`PROCESS` / `CROSS_INSTANCE`），装配据此拒绝「声明多实例却用进程内锁」；内存实现用 `threading.Lock` 包住全部读改写，保证跨线程/跨事件循环 CAS 原子。**common 层唯一的异步契约**，只交付原语、不在业务路径加锁，见 [F06-distributed-lock.md](../../docs/features/common/F06-distributed-lock.md) |
+| `lock/` | LockProvider 横切接口目录：互斥原语（接口 + `redis` / `memory` 实现）。`MutexScope` 声明实现的互斥范围（`PROCESS` / `CROSS_INSTANCE`），装配据此拒绝「声明多实例却用进程内锁」；内存实现用 `threading.Lock` 包住全部读改写，保证跨线程/跨事件循环 CAS 原子。Redis 实现的 release/renew 走 token CAS 双路径（Lua 或 WATCH/MULTI/EXEC，`redis_lua` 开关 + 惰性降级，见 [Redis 无 Lua 兼容](../../docs/features/storage/F13-redis-no-lua-compat.md)）。**common 层唯一的异步契约**，只交付原语、不在业务路径加锁，见 [F06-distributed-lock.md](../../docs/features/common/F06-distributed-lock.md) |
 | `security/_delegation_binding.py` | 私有服务端装配适配：凭据指纹绑定现有委托 ID，认证 actor 不变；启用绑定时直接复用 Authorizer 公开能力暴露的唯一委托真源，不另建或按默认名查找 Store；供 PEP/PDP 共用绑定复核，不注册新认证 target、不扩展冻结接口。本地凭据运维独立核对 ROOT 的委托绑定。 |
 | `security/authentication/key_store.py` | PrincipalKeyStore 契约与可选 PrincipalRegistrationCapability，Trusted 无 Key 初始化采用增量能力。 |
 | `security/_private_sqlite.py` | SQLite 凭据运维互斥、已存在模式和同 UID 私有文件检查。初始化由服务负责，运维沿用 SQLite 日志模式。 |
@@ -113,7 +113,7 @@ privacy_rule_ids / privacy_categories 诊断摘要，客户端不可赋值。私
 
 视频 ASR 另支持 `asr.token_plan` 同步 DashScope 协议，复用本地音轨分段，段长最多 290 秒；
 JSON Base64 音频有大小预算，句子毫秒时间戳加分段偏移后统一返回视频相对时间。
-有转写文字但无有效时间戳必须失败，不伪造覆盖全段的时间。旧 OpenAI 默认 600 秒分段不变，
+仅将 HTTP 400 的 CLIENT_ERROR 且消息为 ASR_RESPONSE_HAVE_NO_WORDS 的分段视为无语音，其余请求错误继续报错。有转写文字但无有效时间戳必须失败，不伪造覆盖全段的时间。旧 OpenAI 默认 600 秒分段不变，
 具体远程服务可能有额外时长/文件大小限制。Token Plan 注册与协议实现在 `token_plan_asr.py`。
 
 - **委托真源单点选择**：委托存储由 Authorizer 选择。启用凭据委托绑定时，Security
@@ -239,7 +239,7 @@ JSON Base64 音频有大小预算，句子毫秒时间戳加分段偏移后统�
 
 ## 本地约束
 
-- **LLM 错误契约**：OpenAI/DashScope 把 SDK 服务异常转换为 `LLMServiceError`，
+- **LLM 错误契约**：OpenAI/DashScope/Anthropic 把 SDK 服务异常转换为 `LLMServiceError`，
   保留原始异常链，公开文案不含上游正文；`retryable` 由该领域类型统一分类，
   超时仍用 `LLMTimeoutError`。空 `choices`、`None`、空串和纯空白正文标记
   `empty_response=True`，交给统一重试入口限次处理；有效文本 `"[]"` 正常返回。
@@ -258,7 +258,7 @@ JSON Base64 音频有大小预算，句子毫秒时间戳加分段偏移后统�
 4. 重依赖实现在 `*_impl/__init__.py` 中用 `try/except ImportError` 包裹。
 5. 两级命名空间配置驱动装配：每个 Producer 声明全局唯一 `TOP_NAME`（占配置顶层段），其下是若干具名实例（`target` 指定实现名、`params` 传参、`new_instance` 控制是否共享）。`_build(config)` 里用 `XProducer.dep(config, param_name=None, default=...)` 取子依赖（引用名→共享 / 内联 dict→匿名 / 缺省→默认匿名）。
 6. LLM 的厂商扩展参数必须由对应 Provider Adapter 注入；构建、检索等内核业务调用点不得硬编码 `extra_body` 等传输层字段。
-   OpenAI/DashScope LLM builder 必须从 `config.name` 推导实例晚绑定命名空间：空名与
+   OpenAI/DashScope/Anthropic LLM builder 必须从 `config.name` 推导实例晚绑定命名空间：空名与
    `default` 使用 `llm`，其他具名实例使用 `llm.<name>`。显式 `config_namespace` 只从实例
    `params` 读取，不从 `globals` 回退，必须是非空字符串；空白或非字符串装配期拒绝。
 7. 横切能力（Authenticator / PrincipalKeyStore / RateLimiter / WorkloadGuard /
@@ -282,21 +282,24 @@ JSON Base64 音频有大小预算，句子毫秒时间戳加分段偏移后统�
    `outbound_verify` 翻译，不在各实现里内联。缺证书回落系统 CA 而非报错，这是与
    storage 侧唯一的差异，详见
    [F05-model-service-ssl.md](../../docs/features/common/F05-model-service-ssl.md)。
-   `agent_core` 使用 `_support.gateway_verify` 解析 TLS 策略。只有实例显式设置布尔值
+   `anthropic` 使用 `_support.gateway_verify` 解析 TLS 策略。只有实例显式设置布尔值
    `skip_tls_verify: true` 才允许跳过校验，须告警并绑定显式 HTTPS 网关，禁止同时指定 CA。
-   `agent_core` 仅在选中后导入 Core。新增协议时扩展 `agent_core_llm._provider`，
-   将厂商消息转换交给 Core。单个请求不得覆盖宿主注册项或关闭宿主的连接池。
-   适配层遵守 [Core 文本模型 F14](../../docs/features/common/F14-agent-core-llm.md) 的边界。
-   附加头通过 `llm/headers.py` 读取，只使用实例参数中的环境变量名。网关地址变化须在
-   发送前重新校验。认证仅使用当次绑定的密钥。实例和 SDK 的附加头均不得包含
-   `Authorization` 或 `X-Api-Key`。通过 Core 合并业务头，禁止把凭据放入业务参数或调试日志。
-10. SSL 相关的公共件只在 `_support.py` 实现一份：`as_bool` / `SslConfig` /
+   通过 [Anthropic Messages](../../docs/features/common/F14-anthropic-messages.md) 处理文本，
+   仅依赖官方 SDK。预览入口与正式入口共用同一实现。加载 SDK 前校验 HTTPS 地址，
+   并在每次发送前复查晚绑定地址。非空附加头只能发往装配时显式指定的网关。
+   普通装配通过上下文注册模型的关闭方法，最后一个在途请求完成后回收专属循环。
+   `params.llm_headers_env` 只读取实例配置。加载 SDK 前和发送前校验进程头，拒绝保留、重复及非法字段。
+   实例与 SDK 请求头不得重名。认证仅使用当次绑定的密钥。禁止把凭据放入业务参数或调试日志。
+   `params.llm_auth_mode` 仅按实例配置，默认沿用 SDK。兼容模式在 HTTP 发送前核对当次凭据，
+   只发送一个 `X-Api-Key`，探活与重试遵循相同规则。
+10. SSL 相关的公共件只在 `_support.py` 实现一份：`as_bool` / `SslConfig` / `gateway_verify` /
    `build_ssl_config` / `require_tls_scheme` / `require_ca_file` / `outbound_verify` /
    `read_ssl_config` / `reject_url_tls_params`。storage 层、lock 与 security 层均从此处
    引用，新增出站客户端不得再各写一份归一或校验逻辑。同理，scope 命名空间渲染
    （`SCOPE_DIMS` / `scope_segments`）与后端异常归一（`wrap_backend`）也只此一份，
    `storage/_support.py` 是再导出而非第二实现。
 11. LockProvider 的契约是异步的。后端以 `is_distributed` 声明跨实例互斥能力，
+    只读属性 `default_lease_ms` 返回获取锁时未显式覆盖的租期，供调用方计算等待预算。
     Redis 锁连接池按事件循环共享，释放与续期脚本对象按池惰性缓存。
     未显式保留的连接池由最后一个借用者关闭。
     常驻循环的所有者在该循环上调用 `open_connection()` 保留连接池，并在停机时调用

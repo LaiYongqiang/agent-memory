@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""可选的 agent-core 文本入口。只有选中该 target 时才加载 Core。"""
+"""Anthropic Messages 非流式文本适配器。"""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from jiuwen_memory.common.errors import (
     ValidationError,
 )
 from jiuwen_memory.common.llm.base import LLM, LlmProducer
-from jiuwen_memory.common.llm.headers import read_llm_headers
+from jiuwen_memory.common.llm.gateway import gateway_url, read_llm_headers, validate_sdk_headers
 from jiuwen_memory.common.loop_runner import LoopRunner
 from jiuwen_memory.common.type_def import ChatMessage
 
@@ -27,23 +27,12 @@ if TYPE_CHECKING:
     from jiuwen_memory.config.context import ComponentConfig
 
 
-def _provider(name: str):
-    # 仅装配显式支持的协议。扩展时在这里添加实现，业务算子不感知厂商。
-    if not isinstance(name, str) or name.lower() != "anthropic":
-        raise ValidationError("Unsupported agent_core client_provider")
+def _load_messages():
     try:
-        from ._core_messages import Messages
+        from ._anthropic_messages import Messages
     except ImportError as exc:
-        raise ImportError(
-            "agent_core requires openjiuwen with Anthropic Messages and its SDK. "
-            "Install JiuwenMemory[agent] with a compatible Core version."
-        ) from exc
+        raise ImportError("Install JiuwenMemory[anthropic] for Anthropic Messages") from exc
     return Messages
-
-
-def _same_gateway(left: str, right: str | None) -> bool:
-    """SDK 自动补齐最后的斜杠，其他地址变更必须重新装配。"""
-    return bool(right and left.removesuffix("/") == right.removesuffix("/"))
 
 
 def _tokens(value: object) -> int:
@@ -57,7 +46,7 @@ def _tokens(value: object) -> int:
     return value
 
 
-class AgentCoreLLM(LLM):
+class AnthropicLLM(LLM):
     """同步 LLM 端口。每次请求独立解析凭据，循环仅由本实例持有。"""
 
     def __init__(self, config: ComponentConfig, source: ConfigSource | None) -> None:
@@ -67,18 +56,33 @@ class AgentCoreLLM(LLM):
         self._namespace = resolve_instance_namespace(NS_LLM, config.name, config.params)
         self._model = config.get("llm_model")
         self._api_key = config.get("llm_api_key") or ""
-        self._url = config.get("llm_base_url")
-        headers = read_llm_headers(config)
-        verify = gateway_verify(config, "llm", component="agent_core")
-        self._bound_gateway = self._url if headers or verify is False else None
+        provider = config.params.get("client_provider", "Anthropic")
+        if not isinstance(provider, str) or provider.lower() != "anthropic":
+            raise ValidationError("Unsupported Anthropic client_provider")
+        auth_mode = config.params.get("llm_auth_mode", "sdk")
+        if auth_mode not in ("sdk", "x_api_key"):
+            raise ValidationError("llm_auth_mode must be sdk or x_api_key")
+        self._url = gateway_url(config.get("llm_base_url"))
+        self._headers = read_llm_headers(config)
+        has_headers = validate_sdk_headers(self._headers)
+        if has_headers and self._url is None:
+            raise ValidationError("LLM headers require an explicit HTTPS llm_base_url")
+        verify = gateway_verify(config, "llm", component="anthropic")
+        self._pin_gateway = bool(self._headers) or has_headers or verify is False
         self._tokens = _tokens(config.get("llm_max_tokens", 4096))
         self._policy = read_outbound_call_policy(config, "llm")
-        provider = _provider(config.params.get("client_provider", "Anthropic"))
-        self._backend = provider(self._url, self._policy, verify, headers=headers)
-        self._runner = LoopRunner("agent-core-llm")
+        messages = _load_messages()
+        self._backend = messages(
+            self._policy, verify, headers=self._headers, use_api_key_header=auth_mode == "x_api_key"
+        )
+        self._runner = LoopRunner("anthropic-llm")
         self._lock = Lock()
         self._active = 0
         self._closed = False
+
+    @property
+    def output_token_limit(self) -> int:
+        return self._tokens
 
     def plugin_type(self) -> PluginType:
         return PluginType.LLM
@@ -95,16 +99,21 @@ class AgentCoreLLM(LLM):
         try:
             self.generate("Reply with OK.", max_tokens=128)
         except (LLMServiceError, LLMTimeoutError, ValidationError) as exc:
-            raise HealthCheckError("agent_core model health check failed") from exc
+            raise HealthCheckError("anthropic model health check failed") from exc
 
     async def _invoke(
         self, endpoint: BoundEndpoint, turns: list[dict[str, str]], max_tokens: int
     ) -> str:
+        # SDK 在循环线程内为每次请求重新读取进程头，包括装配后新增的头。
+        gateway = gateway_url(endpoint.base_url)
+        pin_gateway = validate_sdk_headers(self._headers) or self._pin_gateway
+        if pin_gateway and (self._url is None or gateway != self._url):
+            raise ValidationError("Reconfigure LLM headers and TLS before changing the gateway")
         try:
             async with asyncio.timeout(self._policy.timeout):
                 return await self._backend.invoke(endpoint, turns, max_tokens)
         except TimeoutError as exc:
-            raise LLMTimeoutError("agent_core request timed out") from exc
+            raise LLMTimeoutError("anthropic request timed out") from exc
 
     def chat(self, messages: list[ChatMessage], **options: object) -> str:
         from jiuwen_memory.config.binding import resolve_endpoint
@@ -112,11 +121,11 @@ class AgentCoreLLM(LLM):
         turns = []
         for msg in messages:
             if msg.role not in ("system", "user", "assistant") or not isinstance(msg.content, str):
-                raise ValidationError("agent_core requires text messages")
+                raise ValidationError("anthropic requires text messages")
             if msg.role != "system" or msg.content.strip():
                 turns.append({"role": msg.role, "content": msg.content})
         if not any(turn["role"] != "system" for turn in turns):
-            raise ValidationError("agent_core requires a non-system message")
+            raise ValidationError("anthropic requires a non-system message")
         tokens = _tokens(options.get("max_tokens", self._tokens))
         endpoint = resolve_endpoint(
             self._source,
@@ -125,13 +134,11 @@ class AgentCoreLLM(LLM):
             fallback_api_key=self._api_key,
             fallback_base_url=self._url,
         )
-        if self._bound_gateway and not _same_gateway(self._bound_gateway, endpoint.base_url):
-            raise ValidationError("Reconfigure LLM headers and TLS before changing the gateway")
         if not (endpoint.model or "").strip() or not endpoint.api_key.strip():
-            raise ValidationError("agent_core requires llm_model and llm_api_key")
+            raise ValidationError("anthropic requires llm_model and llm_api_key")
         with self._lock:
             if self._closed:
-                raise ValidationError("agent_core model is closed")
+                raise ValidationError("anthropic model is closed")
             self._active += 1
         try:
             return self._runner.run(self._invoke(endpoint, turns, tokens))
@@ -143,7 +150,8 @@ class AgentCoreLLM(LLM):
                 self._runner.close()
 
 
-@LlmProducer.register("agent_core")
+@LlmProducer.register("agent_core")  # 兼容已使用预览版配置的实例，走同一个 SDK 实现。
+@LlmProducer.register("anthropic")
 def _build(config: ComponentConfig) -> LLM:
     from jiuwen_memory.config.config_source import ConfigSourceProducer
 
@@ -151,14 +159,18 @@ def _build(config: ComponentConfig) -> LLM:
     if config.name and callable(getattr(source, "build_model", None)):
         return source.build_model(config.name)
     frozen = source.for_model() if callable(getattr(source, "for_model", None)) else source
-    return AgentCoreLLM(config, frozen)
+    model = AnthropicLLM(config, frozen)
+    if config.ctx.register_close is not None:
+        config.ctx.register_close(model.close)
+    return model
 
 
-declare(
-    "llm",
-    "agent_core",
-    remote=True,
-    sends={"query"},
-    endpoint_param="llm_base_url",
-    note="Agent Core receives text prompts and messages",
-)
+for _target in ("anthropic", "agent_core"):
+    declare(
+        "llm",
+        _target,
+        remote=True,
+        sends={"query"},
+        endpoint_param="llm_base_url",
+        note="Anthropic Messages receives text prompts and messages",
+    )
