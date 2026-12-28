@@ -21,6 +21,7 @@ COPY deploy/dbs/swarm-internal/serve.py /app/agent-memory/docker/jiuwenswarm-ee/
 COPY pyproject.toml ./
 COPY jiuwen_memory ./jiuwen_memory
 COPY jiuwen_memory_entry ./jiuwen_memory_entry
+COPY jiuwen_memory_adapter ./jiuwen_memory_adapter
 COPY scripts ./scripts
 COPY deploy/dbs/image/constraints.txt /tmp/dbs-constraints.txt
 RUN pip install --no-cache-dir -c /tmp/dbs-constraints.txt \
